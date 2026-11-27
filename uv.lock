@@ -1592,6 +1592,7 @@ dependencies = [
     { name = "scanpy", version = "1.11.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scanpy", version = "1.12.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "torch" },
+    { name = "tqdm" },
     { name = "transformers" },
 ]
 
@@ -1602,6 +1603,7 @@ requires-dist = [
     { name = "mygene", specifier = ">=3.2.2" },
     { name = "scanpy", specifier = ">=1.11.5" },
     { name = "torch", specifier = ">=2.14.0" },
+    { name = "tqdm", specifier = ">=4.70.1" },
     { name = "transformers", specifier = ">=5.17.0" },
 ]
 

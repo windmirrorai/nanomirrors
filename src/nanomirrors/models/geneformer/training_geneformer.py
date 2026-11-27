@@ -295,7 +295,7 @@ class GeneformerTrainerForPerturbationResponsePrediction:
         preds = [] #[n_cells, n_genes]
         gts = []
         perturbations = []
-        covariates = []
+        covariates = {}
         eval_losses = []
         
         bidx = 0
@@ -306,12 +306,10 @@ class GeneformerTrainerForPerturbationResponsePrediction:
             preds.append(outputs.detach().float().cpu().numpy())
             gts.append(targets.detach().float().cpu().numpy())
             perturbations.extend(batch["perturbations"])
-            covariates.extend(batch["covariates"])
-
-            # bidx += 1
-
-            # if bidx >= 1:
-            #     break
+            for k, v in batch["covariates"].items():
+                if k not in covariates:
+                    covariates[k] = []
+                covariates[k].extend(v)
 
         preds = np.concatenate(preds, axis=0)
         gts = np.concatenate(gts, axis=0)

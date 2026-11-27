@@ -6,6 +6,8 @@ HF_REVISION = "main"
 
 _DATASETS = {
     "adamson2016": "adamson2016/processed.h5ad",
+    "arc_replogle_nadig": "arc_replogle_nadig/processed.h5ad",
+    "norman2019": "norman2019/processed.h5ad",
 }
 
 

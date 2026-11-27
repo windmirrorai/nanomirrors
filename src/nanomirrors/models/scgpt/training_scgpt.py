@@ -267,7 +267,7 @@ class scGPTTrainerForPerturbationResponsePrediction:
                 '''
                 Perform validation every self.config.val_every steps.
                 '''
-                if self.global_step % self.config.val_every == 0:
+                if self.global_step % self.config.val_every == 0 or self.global_step == 1:
                     if val_loader is None:
                         self._log("[Warning] Validation loader is not provided. No checkpoint will be saved.")
                     else:
@@ -310,7 +310,7 @@ class scGPTTrainerForPerturbationResponsePrediction:
         preds = [] #[n_cells, n_genes]
         gts = []
         perturbations = []
-        covariates = []
+        covariates = {}
         eval_losses = []
         
         bidx = 0
@@ -321,20 +321,11 @@ class scGPTTrainerForPerturbationResponsePrediction:
             preds.append(outputs.detach().float().cpu().numpy())
             gts.append(targets.detach().float().cpu().numpy())
             perturbations.extend(batch["perturbations"])
-            covariates.extend(batch["covariates"])
-
-            # if bidx % 10 == 0:
-            #     print(
-            #         f"Batch {bidx} | "
-            #         f"RSS: {process.memory_info().rss / 1e9:.2f} GB | "
-            #         f"Available RAM: {psutil.virtual_memory().available / 1e9:.2f} GB",
-            #         flush=True,
-            #     )
-
-            # bidx += 1
-
-            # if bidx >= 1:
-            #     break
+            for k, v in batch["covariates"].items():
+                if k not in covariates:
+                    covariates[k] = []
+                covariates[k].extend(v)
+                
 
         preds = np.concatenate(preds, axis=0)
         gts = np.concatenate(gts, axis=0)

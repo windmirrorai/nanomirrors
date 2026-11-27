@@ -83,7 +83,7 @@ class PairedPerturbationDataset(Dataset):
         self.include_ctrl_ctrl_pairs = include_ctrl_ctrl_pairs
         self.perturbation_col = perturbation_col
         self.is_control_col = is_control_col
-        self.pair_covariates = pair_covariates
+        self.pair_covariates = (list(pair_covariates) if pair_covariates is not None else [])
         self.random_seed = random_seed
         self.rng = np.random.default_rng(random_seed)
 

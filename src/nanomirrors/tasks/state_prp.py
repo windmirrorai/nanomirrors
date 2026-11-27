@@ -20,7 +20,7 @@ MODEL_CHOICES = ["scGPT_human",
                  "State", 
                  "Geneformer-V2-104M", 
                  "Geneformer-V1-10M"]
-DATASETS_CHOICES = ["adamson2016"]
+DATASETS_CHOICES = ["adamson2016", "arc_replogle_nadig"]
 
 PERTURBATION_METHODS = [
     "CRISPRi",

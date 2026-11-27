@@ -1,5 +1,5 @@
 from typing import Tuple, List, Dict, Literal
-
+from typing import Any
 import numpy as np
 import scanpy as sc
 from scipy.stats import pearsonr, spearmanr
@@ -14,7 +14,7 @@ def _group_results_by_condition(
         preds: np.ndarray, 
         gts: np.ndarray,
         perturbations: List[str], 
-        covariates: List[dict],
+        covariates: Dict[str, List[Any]],
 ) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray]]:
     """
     Group the predictions and ground truth values by condition.
@@ -25,8 +25,8 @@ def _group_results_by_condition(
         preds: Predicted values, shape (n_cells, n_genes).
         gts: Ground truth values, shape (n_cells, n_genes).
         perturbations: List of perturbation labels corresponding to each sample.
-        covariates: List of dictionaries containing covariate information for each sample, excluding the `perturbation`.
-        e.g. [{"batch": 1, "cell_line": "A"}, {"batch": 2, "cell_line": "B"}, ...].
+        covariates: Dictionaries of lists containing covariate information for each sample, excluding the `perturbation`.
+        e.g. {"batch": [1, 2, ...], "cell_line": ["A", "B", ...]}.
 
     Returns:
         A tuple of two dictionaries:
@@ -42,13 +42,13 @@ def _group_results_by_condition(
         gt = gts[i]
         perturbation = perturbations[i]
         if covariates:
-            covariate = covariates[i]
+            covariate = {k: v[i] for k, v in covariates.items()}
         else:
             covariate = None
 
         condition = f"perturbation:{perturbation}"
         if covariate:
-            condition += "_" + "_".join(f"{k}:{v}" for k, v in covariate.items())
+            condition += ";" + ";".join(f"{k}:{v}" for k, v in covariate.items())
         if condition not in preds_groups:
             preds_groups[condition] = []
             gt_groups[condition] = []
@@ -83,7 +83,7 @@ def get_de_results_by_condition(
         - The first list contains all DEGs.
         - The second list contains DEGs passing the FDR threshold.
     """
-    cond_keys, cond_values = zip(*(item.split(":") for item in condition.split("_")))
+    cond_keys, cond_values = zip(*(item.split(":") for item in condition.split(";")))
     cond_dict = dict(zip(cond_keys, cond_values))
     all_de_results = adata.uns[de_column][de_result_key]
 
@@ -140,11 +140,42 @@ def energy_distance(X: np.ndarray, Y: np.ndarray) -> float:
 
     return 2 * xy - xx - yy
 
+def get_ctrl_adata_by_covariates_in_condition(ctrl_adata: ad.AnnData, condition: str, covariates: Dict[str, List[Any]]) -> ad.AnnData:
+    """
+    Retrieve control AnnData subset based on the specified condition and covariates.
+    condition is in format "perturbation:<value>;<covariate1>:<value1>;...".
+    covariates are the key names in the condition string that should be used for filtering the control data. Perturbation key is ignored.
+
+    Args:
+        ctrl_adata: Control AnnData object containing all baseline expression data.
+        condition: Condition string specifying the desired subset, formatted as "perturbation:<value>;<covariate1>:<value1>;...".
+        covariates: Dictionary mapping covariate names to lists of values to consider for filtering the control data.
+
+    Returns:
+        Subset of the control AnnData object matching the specified covariates (excluding the perturbation key).
+    """
+
+    ctrl_adata_by_condition = None
+    
+    if covariates and len(covariates.keys()) > 0:
+        cond_keys, cond_values = zip(*(item.split(":") for item in condition.split(";")))
+        cond_dict = dict(zip(cond_keys, cond_values))
+        mask = np.ones(ctrl_adata.shape[0], dtype=bool)
+        for key, value in cond_dict.items():
+            if key in ["perturbation"]: # Skip the perturbation key as it is not a covariate for filtering control data
+                continue
+            mask &= (ctrl_adata.obs[key] == value)
+        ctrl_adata_by_condition = ctrl_adata[mask]
+    else:
+        ctrl_adata_by_condition = ctrl_adata
+
+    return ctrl_adata_by_condition
 
 def compute_expression_fidelity_metrics_by_group(
     pred_groups: Dict[str, np.ndarray],
     gt_groups: Dict[str, np.ndarray],
     ctrl_adata: ad.AnnData,
+    covariates: Dict[str, List[Any]] = {},
     fdr=0.05,
     top_deg=100,
     debug=False,
@@ -155,11 +186,11 @@ def compute_expression_fidelity_metrics_by_group(
     Args:
         pred_groups: Dictionary mapping each condition to the corresponding predicted values.
         gt_groups: Dictionary mapping each condition to the corresponding ground truth values.
-        perturbations: List of perturbation labels corresponding to each sample.
-        covariates: List of dictionaries containing covariate information for each sample.
+        ctrl_adata: Control AnnData object containing the baseline expression data.
+        covariates: Dictionaries of lists containing covariate information for each sample. These covariates will be used to select correct control data.
+        fdr: False discovery rate threshold for identifying significant DE genes.
         top_deg: Number of top DE genes to consider for top DE gene metrics.
-        ctrl_adata: Control AnnData object.
-        fdr: False discovery rate threshold.
+        debug: Boolean flag indicating whether to print debug information during computation.
 
     Returns:
         A dictionary mapping condition to the following expression fidelity metrics.
@@ -170,14 +201,17 @@ def compute_expression_fidelity_metrics_by_group(
         - `energy_distance`
     """
     metrics_by_group = {}
+    genes_name = ctrl_adata.var_names
 
     for condition in tqdm(pred_groups, desc="Computing expression fidelity metrics by group"):
         preds = pred_groups[condition]
         gts = gt_groups[condition]
+        
+        ctrl_adata_by_condition = get_ctrl_adata_by_covariates_in_condition(ctrl_adata, condition, covariates)
 
-        ctrl_mean = np.asarray(ctrl_adata.X.mean(axis=0)).flatten()
-        preds_delta = preds.mean(axis=0) - ctrl_mean
-        gts_delta = gts.mean(axis=0) - ctrl_mean
+        ctrl_mean_by_condition = np.asarray(ctrl_adata_by_condition.X.mean(axis=0)).flatten()
+        preds_delta = preds.mean(axis=0) - ctrl_mean_by_condition
+        gts_delta = gts.mean(axis=0) - ctrl_mean_by_condition
 
         # 1. Compute metrics for all genes
         mse_all_genes = mse(preds, gts)
@@ -188,13 +222,14 @@ def compute_expression_fidelity_metrics_by_group(
         de_genes_sig = de_result_significant["gene"]
         if debug:
             print(f"[Eval] Number of significant DE genes: {len(de_genes_sig)}")
-        de_genes_sig_mask = ctrl_adata.var_names.isin(de_genes_sig)
+        de_genes_sig_mask = genes_name.isin(de_genes_sig)
         cond_top_deg = min(top_deg, len(de_genes_sig))
         top_de_genes = de_result_significant.sort_values("pvals_adj").head(cond_top_deg)["gene"]
-        top_de_genes_mask = ctrl_adata.var_names.isin(top_de_genes)
+        top_de_genes_mask = genes_name.isin(top_de_genes)
 
-        if len(de_genes_sig) == 0:
-            print(f"[Warning] No significant DE genes found for condition {condition}. Skipping DE gene metrics.")
+        if len(de_genes_sig) <= 1:
+
+            print(f"[Warning] Not enough significant DE genes found for condition {condition} (found {len(de_genes_sig)}). Skipping DE gene metrics.")
             continue
 
         preds_de = preds[:, de_genes_sig_mask]
@@ -234,9 +269,11 @@ def compute_expression_fidelity_metrics_by_group(
 
     return metrics_by_group
 
-def compute_differential_expression(
+def compute_DEG(
     exprs: np.ndarray,
     ctrl_adata: ad.AnnData,
+    condition: str,
+    covariates: Dict[str, List[Any]] = {},
     perturbation_col="perturbation",
     control_label="control",
     fdr=0.05,
@@ -246,7 +283,9 @@ def compute_differential_expression(
 
     Args:
         exprs (np.ndarray): input expression values, need to be in the same order as the genes in `ctrl_adata.var`.
-        ctrl_adata (ad.AnnData): Control AnnData object.
+        ctrl_adata (ad.AnnData): Control AnnData object containing baseline expression data for the control condition.
+        condition (str): Condition string specifying the desired subset, formatted as "perturbation:<value>_<covariate1>:<value1>_...".
+        covariates (Dict[str, List[Any]], optional): Dictionary mapping covariate names to lists of values for filtering the control data. Defaults to an empty dictionary.
         perturbation_col (str, optional): Column name for perturbations in the AnnData object. Defaults to "perturbation".
         control_label (str, optional): Label for the control condition. Defaults to "control".
         fdr (float, optional): False discovery rate threshold for identifying significant DE genes. Defaults to 0.05.
@@ -259,14 +298,13 @@ def compute_differential_expression(
     assert exprs.shape[1] == ctrl_adata.shape[1], "The number of genes in `exprs` must match the number of genes in `ctrl_adata`."
     assert ctrl_adata.obs[perturbation_col].isin([control_label]).all(), "Control AnnData should only contain control cells."
 
-    if exprs.shape[0] <=1 :
-        print(f"[warning] Not enough cells (num = {exprs.shape[0]}) to perform differential expression analysis. Skipping DE computation.")
-        return pd.DataFrame(), pd.DataFrame()
-
     # concat the input expression values with the control AnnData
-    exprs_adata = ad.AnnData(exprs)
-    exprs_adata.var = ctrl_adata.var.copy()
-    combined_adata = ad.concat([ctrl_adata, exprs_adata], join="outer")
+    ctrl_adata_by_covariates = get_ctrl_adata_by_covariates_in_condition(ctrl_adata, condition, covariates)
+    exprs_adata = ad.AnnData(exprs, 
+                            var=ctrl_adata_by_covariates.var.copy(), 
+                            obs=pd.DataFrame({perturbation_col: ["pert"] * exprs.shape[0]}, index=[f"pred_{i}" for i in range(exprs.shape[0])]))
+    combined_adata = ad.concat([ctrl_adata_by_covariates, exprs_adata], join="outer")
+    combined_adata.obs["perturbation"] = (combined_adata.obs["perturbation"].astype("category"))
 
     combined_adata.obs["_de_group"] = pd.Categorical(
         np.where(
@@ -309,13 +347,13 @@ def deg_set_overlap(pred_de_result_df: pd.DataFrame, gt_de_result_df: pd.DataFra
         float: The fraction of overlapping DE genes between the predicted and ground truth sets.
     """
     
-    if pred_de_result_df.empty or gt_de_result_df.empty:
+    assert not gt_de_result_df.empty, "Ground truth DE result DataFrame cannot be empty."
+    if pred_de_result_df.empty:
         return 0.0
     
     pred_genes = set(pred_de_result_df["gene"])
     gt_genes = set(gt_de_result_df["gene"])
-    if not gt_genes:
-        return 0.0
+    assert len(gt_genes) > 0, "Ground truth DE gene set cannot be empty."
 
     # sort by logfc, take the top len(gt_genes) predicted genes
     if len(pred_genes) > len(gt_genes):
@@ -356,11 +394,7 @@ def logfc_metrics(
             pred_logfc.append(row["logfoldchanges"])
             gt_logfc.append(genes2logfc_gt[gene])
 
-    if len(pred_logfc) == 0:
-        return {
-            "logfc_spearman": 0.0,
-            "direction_agreement": 0.0,
-        }
+    assert len(pred_logfc) > 0, "There should be at least 1 DE gene in ground truth significant set."
 
     pred_logfc = np.asarray(pred_logfc)
     gt_logfc = np.asarray(gt_logfc)
@@ -412,6 +446,7 @@ def compute_differential_expression_metrics_by_group(
     pred_groups: Dict[str, np.ndarray],
     gt_groups: Dict[str, np.ndarray],
     ctrl_adata: ad.AnnData,
+    covariates: Dict[str, List[Any]] = {},
     fdr=0.05,
     debug: bool = False
 ):
@@ -422,6 +457,7 @@ def compute_differential_expression_metrics_by_group(
         pred_groups (Dict[str, np.ndarray]): A dictionary mapping condition to predicted expression values.
         gt_groups (Dict[str, np.ndarray]): A dictionary mapping condition to ground truth expression values.
         ctrl_adata (ad.AnnData): Control AnnData object.
+        covariates (Dict[str, List[Any]], optional): Dictionary mapping covariate names to lists of values for filtering control data. Defaults to {}.
         fdr (float, optional): False discovery rate threshold for identifying significant DE genes. Defaults to 0.05.
 
     Returns:
@@ -443,7 +479,17 @@ def compute_differential_expression_metrics_by_group(
 
         # 0. Compute differential expression results for the ground truth and predicted data.
         gt_de_result, gt_de_result_sig= get_de_results_by_condition(ctrl_adata, condition, fdr=fdr)
-        pred_de_result, pred_de_result_sig = compute_differential_expression(preds, ctrl_adata, fdr=fdr)
+        
+        if gt_de_result_sig.empty:
+            if debug:
+                print(f"[Eval] Warning: No significant DE genes found in ground truth for condition '{condition}'. Skip DEG metrics.")
+            continue
+        if preds.shape[0] <= 1:
+            if debug:
+                print(f"[warning] Not enough cells (num = {preds.shape[0]}) to perform differential expression analysis. Skipping DEG metrics.")
+            continue
+            
+        pred_de_result, pred_de_result_sig = compute_DEG(preds, ctrl_adata, condition, covariates, fdr=fdr)
 
         # 1. Compute the overlap of differentially expressed genes.
         deg_overlap = deg_set_overlap(pred_de_result_sig, gt_de_result_sig)
@@ -587,7 +633,6 @@ def global_distance_spearman(
     # Compute Pearson correlation
     pearson_corr, pearson_pval = pearsonr(pred_dists, gt_dists)
 
-
     return spearman_corr, spearman_pval, pearson_corr, pearson_pval
 
 def local_neighborhood_precision(
@@ -665,6 +710,13 @@ def compute_structure_metrics(
         - mAP@k (float): Mean average precision at k for the perturbation structure metric.
     """
 
+    if distance_measure in ["energy_distance"]:
+        # remove groups with less than 2 samples, as energy distance requires at least 2 samples to compute.
+        pred_groups = {cond: group for cond, group in pred_groups.items() if group.shape[0] >= 2}
+        gt_groups = {cond: group for cond, group in gt_groups.items() if group.shape[0] >= 2}
+        if len(pred_groups) == 0 or len(gt_groups) == 0:
+            raise ValueError("After filtering for groups with at least 2 samples, no valid groups remain.")
+
     cds = condition_discrimination_score(pred_groups, gt_groups, distance_measure=distance_measure)
 
     global_dist_results = global_distance_spearman(pred_groups, gt_groups, distance_measure=distance_measure)
@@ -686,7 +738,7 @@ def compute_perturbation_metrics(
     preds: np.ndarray,
     gts: np.ndarray,
     perturbations: List[str],
-    covariates: List[dict],
+    covariates: Dict[str, List[Any]],
     ctrl_adata: ad.AnnData,
     fdr=0.05,
     neighborhood_k=5,
@@ -715,6 +767,7 @@ def compute_perturbation_metrics(
         pred_groups,
         gt_groups,
         ctrl_adata,
+        covariates=covariates,
         fdr=fdr,
         top_deg=top_deg,
         debug=debug
@@ -729,6 +782,7 @@ def compute_perturbation_metrics(
                 expression_metrics[k] = []
             expression_metrics[k].append(v)
     for k in expression_metrics:
+        print(f"[Eval] Averaging expression metric '{k}' across {len(expression_metrics[k])} conditions...")
         expression_metrics[k] = np.mean(expression_metrics[k])
 
     print(f"[Eval] Computing differential expression metrics by group...")
@@ -736,6 +790,7 @@ def compute_perturbation_metrics(
         pred_groups,
         gt_groups,
         ctrl_adata,
+        covariates=covariates,
         fdr=fdr,
         debug=debug,
     )
@@ -749,6 +804,7 @@ def compute_perturbation_metrics(
                 de_metrics[k] = []
             de_metrics[k].append(v)
     for k in de_metrics:
+        print(f"[Eval] Averaging DE metric '{k}' across {len(de_metrics[k])} conditions...")
         de_metrics[k] = np.mean(de_metrics[k])
 
     print(f"[Eval] Computing perturbation discrimination metrics by group...")

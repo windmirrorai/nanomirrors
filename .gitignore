@@ -8,5 +8,7 @@ src/nanomirrors.egg-info/*
 src/nanomirrors/*__pycache__/
 src/nanomirrors/evaluation/*__pycache__/
 prp_run/
+script/*
+*.npy
 
 downloaded_data/

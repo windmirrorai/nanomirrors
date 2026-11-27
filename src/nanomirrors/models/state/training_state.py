@@ -305,7 +305,7 @@ class StateTrainerForPerturbationResponsePrediction:
         preds = [] #[n_cells, n_genes]
         gts = []
         perturbations = []
-        covariates = []
+        covariates = {}
         eval_losses = []
         
         bidx = 0
@@ -319,14 +319,13 @@ class StateTrainerForPerturbationResponsePrediction:
             perturbations_extended = [[p] * self.cell_set_size for p in batch["perturbations"]]
             perturbations_extended = [p for sublist in perturbations_extended for p in sublist]
             perturbations.extend(perturbations_extended)
-            covariates_extended = [[c] * self.cell_set_size for c in batch["covariates"]]
-            covariates_extended = [c for sublist in covariates_extended for c in sublist]
-            covariates.extend(covariates_extended)
-
-            # bidx += 1
-
-            # if bidx >= 1:
-            #     break
+            for key, value in batch["covariates"].items():
+                if key not in covariates:
+                    covariates[key] = []
+                covariates_extended = [[v] * self.cell_set_size for v in value]
+                covariates_extended = [v for sublist in covariates_extended for v in sublist]
+                covariates[key].extend(covariates_extended)
+                
 
         preds = np.concatenate(preds, axis=0)
         gts = np.concatenate(gts, axis=0)

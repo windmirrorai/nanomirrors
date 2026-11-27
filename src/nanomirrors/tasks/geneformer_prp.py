@@ -19,7 +19,7 @@ MODEL_CHOICES = ["scGPT_human",
                  "StateTransition", 
                  "Geneformer-V2-104M", 
                  "Geneformer-V1-10M"]
-DATASETS_CHOICES = ["adamson2016"]
+DATASETS_CHOICES = ["adamson2016", "arc_replogle_nadig"]
 
 def get_train_val_test_data(adata: ad.AnnData, split_col: str = "split"):
     train_data = adata[(adata.obs[split_col] == "train") | (adata.obs[split_col] == "control")]
