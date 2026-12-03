@@ -4,13 +4,17 @@ from tqdm import tqdm
 from pathlib import Path
 import warnings
 import logging
-
+from datetime import timedelta
 import os
+import time
 
 import torch
 import torch.nn as nn
-import numpy as np
 from torch.utils.data import DataLoader
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.utils.data.distributed import DistributedSampler
+import numpy as np
 import anndata as ad
 
 from nanomirrors.data.perturbation_dataset import PairedPerturbationDataset
@@ -48,6 +52,24 @@ class scGPTTrainerForPerturbationResponsePrediction:
         self.save_dir = save_dir
         
         self.loss_fn = nn.MSELoss(reduction="mean")
+
+        ''' Distributed training setup '''
+        self.distributed = dist.is_initialized()
+        self.rank = dist.get_rank() if self.distributed else 0
+        self.world_size = dist.get_world_size() if self.distributed else 1
+        self.is_main = self.rank == 0
+
+        self.model.to(self.device)
+
+        if self.distributed:
+            self.model = self.model.to(self.device)
+            self.train_model = DDP(self.model, device_ids=[self.device.index], find_unused_parameters=True)
+            self.cpu_group = dist.new_group(backend="gloo", timeout=timedelta(hours=2))
+        else:
+            self.train_model = self.model
+            self.cpu_group = None
+        
+        ''' Optimizer and scheduler setup '''
         self.optimizer = torch.optim.Adam(self.model.parameters(), 
                                                   lr=self.config.lr)
         self.scheduler = None
@@ -88,7 +110,10 @@ class scGPTTrainerForPerturbationResponsePrediction:
         return loss
     
     def train_step(self, batch, debug=False) -> float:
-        self.model.train()
+        if debug:
+            start_time = time.time()
+
+        self.train_model.train()
         self.optimizer.zero_grad()
 
         encoded_batch = self.train_input_encoder.encode(batch)
@@ -102,7 +127,7 @@ class scGPTTrainerForPerturbationResponsePrediction:
             dtype=self.amp_dtype,
             enabled=self.amp
         ):
-            outputs = self.model(
+            outputs = self.train_model(
                gene_tokens = encoded_batch["gene_tokens"],
                exprs = encoded_batch["exprs"],
                padding_mask = encoded_batch["padding_mask"],
@@ -136,7 +161,11 @@ class scGPTTrainerForPerturbationResponsePrediction:
         self.scheduler.step()
 
         if debug:
-            print(f"Step {self.global_step} | Loss: {loss.item():.4f} | LR: {self.scheduler.get_last_lr()[0]:.4f} | Scaler: {self.scaler.get_scale()} | Norm: {norm:.4f}")
+            elapsed_time = time.time() - start_time
+            et_per_sample = elapsed_time / encoded_batch["gene_tokens"].size(0)
+
+        if debug:
+            print(f"Step {self.global_step} | Loss: {loss.item():.4f} | LR: {self.scheduler.get_last_lr()[0]:.4f} | Scaler: {self.scaler.get_scale()} | Norm: {norm:.4f} | ET/Sample: {et_per_sample:.4f}s")
         
         return loss.detach().item()
 
@@ -169,7 +198,7 @@ class scGPTTrainerForPerturbationResponsePrediction:
         return loss.detach().item()
 
     @torch.inference_mode()
-    def test_step(self, batch, debug: bool = False) -> Tuple[float, torch.Tensor]:
+    def test_step(self, batch, debug: bool = False) -> Tuple[float, torch.Tensor, torch.Tensor, int]:
         self.model.eval()
 
         encoded_batch = self.eval_input_encoder.encode(batch)
@@ -191,10 +220,10 @@ class scGPTTrainerForPerturbationResponsePrediction:
             valid = ~encoded_batch["padding_mask"]
             loss = self.loss_func(outputs[valid], encoded_batch["targets"][valid])
 
-        if debug:
-            print(f"Test Loss: {loss.item():.4f}")
+        # if debug:
+        #     print(f"Test Loss: {loss.item():.4f}")
 
-        return loss.detach().item(), outputs, encoded_batch["targets"]
+        return loss.detach().item(), outputs, encoded_batch["targets"], int(valid.sum().item())
 
     def train(self,
               train_data: ad.AnnData,
@@ -211,13 +240,21 @@ class scGPTTrainerForPerturbationResponsePrediction:
         train_dataset = PairedPerturbationDataset(train_data, 
                                                        pair_covariates=train_data.uns["covariates"], 
                                                        include_ctrl_ctrl_pairs=True)
-        train_loader = DataLoader(train_dataset, batch_size=self.config.batch_size, shuffle=True)
+        if self.distributed:
+            train_sampler = DistributedSampler(train_dataset, shuffle=True)
+        else:
+            train_sampler = None
+        train_loader = DataLoader(train_dataset, batch_size=self.config.batch_size, sampler=train_sampler, shuffle=(train_sampler is None))
+
         
         if val_data is not None:
             val_dataset = PairedPerturbationDataset(val_data, 
                                                          pair_covariates=val_data.uns["covariates"], 
                                                          include_ctrl_ctrl_pairs=False)
-            val_loader = DataLoader(val_dataset, batch_size=self.config.batch_size, shuffle=False)
+            val_loader = DataLoader(val_dataset, 
+                                    batch_size=self.config.batch_size, 
+                                    sampler=range(self.rank, len(val_dataset), self.world_size), 
+                                    shuffle=False)
 
         # Initialize the input encoder(s).
         self.train_input_encoder = scGPTInputEncoderForPerturbation(
@@ -251,8 +288,13 @@ class scGPTTrainerForPerturbationResponsePrediction:
             initial=self.global_step,
             desc="Training",
             unit="step",
+            disable=not self.is_main or debug,
         )
+        epoch = 0
         while not stop_training:
+            if train_sampler is not None:
+                train_sampler.set_epoch(epoch)
+
             for batch in train_loader:
                 prev_global_step = self.global_step
                 loss = self.train_step(batch, debug=debug)
@@ -261,13 +303,13 @@ class scGPTTrainerForPerturbationResponsePrediction:
                 pbar.update(self.global_step - prev_global_step)
                 pbar.set_postfix(loss=f"{loss:.4f}")
 
-                if self.global_step % self.config.log_every == 0 or self.global_step == 1:
+                if self.global_step % self.config.log_every == 0:
                     self._log(f"Step {self.global_step} | Train Loss: {loss:.4f}")
     
                 '''
                 Perform validation every self.config.val_every steps.
                 '''
-                if self.global_step % self.config.val_every == 0 or self.global_step == 1:
+                if self.global_step % self.config.val_every == 0:
                     if val_loader is None:
                         self._log("[Warning] Validation loader is not provided. No checkpoint will be saved.")
                     else:
@@ -297,6 +339,8 @@ class scGPTTrainerForPerturbationResponsePrediction:
                     self._log(f"Maximum training steps reached: {self.global_step}, stopping training.")
                     stop_training = True
                     break
+
+            epoch += 1
         
         pbar.close()
 
@@ -306,51 +350,142 @@ class scGPTTrainerForPerturbationResponsePrediction:
             "metrics_history": metrics_history
         }
     
-    def evaluate(self, loader, debug=False) -> tuple[float, dict, np.ndarray, np.ndarray, list, list]:
-        preds = [] #[n_cells, n_genes]
+    def evaluate(self, loader, debug=False):
+        if debug:
+            start_time = time.time()
+
+        # Synchronize buffers once before independent evaluation forwards.
+        if self.distributed:
+            for buffer in self.model.buffers():
+                dist.broadcast(buffer, src=0)
+
+        preds = []
         gts = []
         perturbations = []
         covariates = {}
-        eval_losses = []
-        
-        bidx = 0
-        for batch in tqdm(loader, desc="Evaluating"):
-            loss, outputs, targets = self.test_step(batch, debug=debug)
-            eval_losses.append(loss)
+        loss_sum = 0.0
+        loss_count = 0
+
+        for batch in tqdm(loader, desc="Evaluating", disable=not self.is_main or debug):
+            loss, outputs, targets, n_valid = self.test_step(
+                batch, debug=debug
+            )
+
+            loss_sum += loss * n_valid
+            loss_count += n_valid
 
             preds.append(outputs.detach().float().cpu().numpy())
             gts.append(targets.detach().float().cpu().numpy())
             perturbations.extend(batch["perturbations"])
-            for k, v in batch["covariates"].items():
-                if k not in covariates:
-                    covariates[k] = []
-                covariates[k].extend(v)
+
+            for key, values in batch["covariates"].items():
+                covariates.setdefault(key, []).extend(values)
+
+        # Gather lists of CPU batches;
+        local_results = (
+            preds, gts, perturbations, covariates, loss_sum, loss_count
+        )
+
+        if self.distributed:
+            gathered = [None] * self.world_size if self.is_main else None
+            dist.gather_object(
+                local_results,
+                object_gather_list=gathered,
+                dst=0,
+                group=self.cpu_group,
+            )
+        else:
+            gathered = [local_results]
+
+        summary = [None]
+
+        if self.is_main:
+            preds = np.concatenate([batch for result in gathered for batch in result[0]], axis=0)
+            gts = np.concatenate([batch for result in gathered for batch in result[1]], axis=0)
+            perturbations = [batch for result in gathered for batch in result[2]]
+
+            covariates = {}
+            for result in gathered:
+                for key, values in result[3].items():
+                    covariates.setdefault(key, []).extend(values)
+
+            eval_loss = (sum(result[4] for result in gathered) / sum(result[5] for result in gathered))
+
+            adata = loader.dataset.adata
+            ctrl_adata = adata[adata.obs["perturbation"] == "control"]
+
+            eval_results = compute_perturbation_metrics(
+                preds,
+                gts,
+                perturbations,
+                covariates,
+                ctrl_adata=ctrl_adata,
+            )
+
+            summary[0] = (eval_loss, eval_results)
+        else:
+            preds = gts = perturbations = covariates = None
+
+        # Every rank receives the same metrics for early stopping.
+        if self.distributed:
+            dist.broadcast_object_list(
+                summary,
+                src=0,
+                group=self.cpu_group,
+            )
+        
+        if debug:
+            elapsed_time = time.time() - start_time
+            print(f"Step {self.global_step} | Evaluation Elapsed Time: {elapsed_time:.4f}s | ET/Sample: {elapsed_time / len(loader.dataset):.4f}s")
+
+        eval_loss, eval_results = summary[0]
+        return eval_loss, eval_results, preds, gts, perturbations, covariates
+    
+    # def evaluate(self, loader, debug=False) -> tuple[float, dict, np.ndarray, np.ndarray, list, list]:
+    #     preds = [] #[n_cells, n_genes]
+    #     gts = []
+    #     perturbations = []
+    #     covariates = {}
+    #     eval_losses = []
+        
+    #     bidx = 0
+    #     for batch in tqdm(loader, desc="Evaluating"):
+    #         loss, outputs, targets, valid_count = self.test_step(batch, debug=debug)
+    #         eval_losses.append(loss)
+
+    #         preds.append(outputs.detach().float().cpu().numpy())
+    #         gts.append(targets.detach().float().cpu().numpy())
+    #         perturbations.extend(batch["perturbations"])
+    #         for k, v in batch["covariates"].items():
+    #             if k not in covariates:
+    #                 covariates[k] = []
+    #             covariates[k].extend(v)
                 
 
-        preds = np.concatenate(preds, axis=0)
-        gts = np.concatenate(gts, axis=0)
+    #     preds = np.concatenate(preds, axis=0)
+    #     gts = np.concatenate(gts, axis=0)
 
-        assert preds.shape == gts.shape, f"Predictions shape {preds.shape} does not match ground truth shape {gts.shape}"
-        eval_loss = np.mean(eval_losses)
-        print(f"Evaluation Loss: {eval_loss}")
+    #     assert preds.shape == gts.shape, f"Predictions shape {preds.shape} does not match ground truth shape {gts.shape}"
+    #     eval_loss = np.mean(eval_losses)
+    #     print(f"Evaluation Loss: {eval_loss}")
 
-        print("Evaluating perturbation response prediction metrics...")
-        print(f"preds shape: {preds.shape}, gts shape: {gts.shape}")
-        ctrl_adata = loader.dataset.adata[loader.dataset.adata.obs['perturbation'] == 'control']
-        eval_results = compute_perturbation_metrics(preds, 
-                                                    gts, 
-                                                    perturbations,
-                                                    covariates,
-                                                    ctrl_adata=ctrl_adata,
-                                                    )
-        return eval_loss, eval_results, preds, gts, perturbations, covariates
+    #     print("Evaluating perturbation response prediction metrics...")
+    #     print(f"preds shape: {preds.shape}, gts shape: {gts.shape}")
+    #     ctrl_adata = loader.dataset.adata[loader.dataset.adata.obs['perturbation'] == 'control']
+    #     eval_results = compute_perturbation_metrics(preds, 
+    #                                                 gts, 
+    #                                                 perturbations,
+    #                                                 covariates,
+    #                                                 ctrl_adata=ctrl_adata,
+    #                                                 )
+    #     return eval_loss, eval_results, preds, gts, perturbations, covariates
     
     def test(self, data: ad.AnnData, debug=False):
         if 'covariates' not in data.uns:
             raise ValueError("The AnnData object must contain 'covariates' in its .uns attribute")
             
         dataset = PairedPerturbationDataset(data, pair_covariates=data.uns['covariates'], include_ctrl_ctrl_pairs=False)
-        test_loader = DataLoader(dataset, batch_size=self.config.batch_size, shuffle=False)
+        test_loader = DataLoader(dataset, batch_size=self.config.batch_size, sampler=range(self.rank, len(dataset), self.world_size), shuffle=False)
 
         if not hasattr(self, "eval_input_encoder") or self.eval_input_encoder is None:
             # Initialize the test input encoder, in case it has not been initialized during training.
@@ -363,6 +498,9 @@ class scGPTTrainerForPerturbationResponsePrediction:
         return self.evaluate(loader=test_loader, debug=debug)
 
     def save_checkpoint(self, path: str):
+        if not self.is_main:
+            return
+
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         torch.save({

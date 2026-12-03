@@ -10,6 +10,7 @@ from dataclasses import asdict
 
 import numpy as np
 import torch
+import torch.distributed as dist
 import anndata as ad
 import scanpy as sc
 
@@ -82,14 +83,34 @@ if __name__ == "__main__":
 
     seed_everything(args.seed)
 
+    ''' 
+    Distributed training setup
+    '''
+    distributed = int(os.environ.get("WORLD_SIZE", 1)) > 1
+    if distributed:
+        local_rank = int(os.environ["LOCAL_RANK"])
+        torch.cuda.set_device(local_rank)
+        dist.init_process_group("nccl")
+        device = torch.device("cuda", local_rank)
+        rank = dist.get_rank()
+    else:
+        device = torch.device(
+            "cuda" if torch.cuda.is_available()
+            else "mps" if torch.backends.mps.is_available()
+            else "cpu"
+        )
+        rank = 0
+
+    is_main = rank == 0
+
     '''
     Setup logging and output directories
     '''
-    args.save_dir = f"{args.save_root}/{args.input_name}/{args.model}"
-    os.makedirs(args.save_dir, exist_ok=True)
-
     logger = None
-    if not args.no_logging:
+    if not args.no_logging and is_main:
+        args.save_dir = f"{args.save_root}/{args.input_name}/{args.model}_dist={distributed}"
+        os.makedirs(args.save_dir, exist_ok=True)
+
         logging.basicConfig(
             filename=f"{args.save_dir}/run.log",
             level=logging.INFO,
@@ -109,10 +130,18 @@ if __name__ == "__main__":
         data = sc.read(args.input)
     elif args.input_url is not None:
         print(f"Downloading input data from {args.input_url}...")
-        os.makedirs("downloaded_data", exist_ok=True)
-        if os.path.exists("downloaded_data/tmp.h5ad"):
-            os.remove("downloaded_data/tmp.h5ad")
-        data = sc.read("downloaded_data/tmp.h5ad", backup_url=args.input_url)
+        input_path = "downloaded_data/tmp.h5ad"
+        if is_main:
+            os.makedirs("downloaded_data", exist_ok=True)
+            if os.path.exists(input_path):
+                os.remove(input_path)
+            data = sc.read(input_path, backup_url=args.input_url)
+        
+        if distributed:
+            dist.barrier() # wait for the main process to finish downloading the data before other processes proceed
+        
+        if not is_main:
+            data = sc.read(input_path)
     else:
         data = load_dataset(args.input_name)
 
@@ -133,9 +162,6 @@ if __name__ == "__main__":
     '''
     Initialize the model, trainer config and trainer
     '''
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu") 
-    if torch.backends.mps.is_available():
-        device = torch.device("mps")
 
     # Override default trainer config, model config if supplied via args.
     model_config_params = {}
@@ -158,6 +184,8 @@ if __name__ == "__main__":
     print("Trainer Config: ", asdict(trainer.config))
     print("Model Config: ", asdict((trainer.model.config)))
     print("Device: ", device)
+    if distributed:
+        print(f"Distributed training enabled. Rank: {rank}, World Size: {world_size}")
 
     if args.mode == "train":
         history = trainer.train(train_data=train_data, 
@@ -166,10 +194,12 @@ if __name__ == "__main__":
                                 debug=args.debug)
 
         # Save the training history.
-        if args.save_dir:
+        if args.save_dir and is_main:
             with open(f"{args.save_dir}/training_history.json", "w") as f:
                 json.dump(history, f, indent=4)
-
+    
+    if distributed:
+        dist.barrier()
     trainer.load_checkpoint(f"{args.save_dir}/best_model.pt")
 
     '''
@@ -178,14 +208,14 @@ if __name__ == "__main__":
     test_loss, test_eval_results, preds, gts, perturbations, covariates = trainer.test(data=test_data, debug=args.debug)
 
     # Save evaluation results.
-    np.savez(f"{args.save_dir}/eval_results.npz", 
-             preds=preds, 
-             gts=gts, 
-             perturbations=perturbations, 
-             covariates=covariates, 
-             **test_eval_results)
+    if args.save_dir and is_main:
+        np.savez(f"{args.save_dir}/eval_results.npz", 
+                preds=preds, 
+                gts=gts, 
+                perturbations=perturbations, 
+                covariates=covariates, 
+                **test_eval_results)
     
-    if args.save_dir:
         with open(f"{args.save_dir}/eval_metrics.json", "w") as f:
             json.dump({
                 "eval_results": test_eval_results,
@@ -194,4 +224,10 @@ if __name__ == "__main__":
                 "num_test_perturbations": num_test_perturbations,
                 }, f, indent=4)
     
-    print(f"Done. Saved results to {args.save_dir} .")
+    if is_main:
+        print(f"Done. Saved results to {args.save_dir} .")
+    else:
+        print(f"Process {rank} done.")
+    
+    if distributed:
+        dist.destroy_process_group()
