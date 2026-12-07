@@ -19,7 +19,7 @@ import anndata as ad
 
 from nanomirrors.data.perturbation_dataset import PairedPerturbationDataset
 from nanomirrors.models.scgpt.input_encoding_scgpt import scGPTInputEncoderForPerturbation
-from nanomirrors.evaluation import compute_perturbation_metrics
+from nanomirrors.evaluation import compute_perturbation_metrics, compute_single_perturbation_metric
 
 @dataclass
 class scGPTTrainerConfig:
@@ -99,6 +99,9 @@ class scGPTTrainerForPerturbationResponsePrediction:
         print(f"Trainer initialized with device: {self.device}, amp: {self.amp}, amp_dtype: {self.amp_dtype}")
     
     def _log(self, message):
+        if not self.is_main:
+            return
+
         if self.logger:
             self.logger.info(message)
         else:
@@ -111,7 +114,13 @@ class scGPTTrainerForPerturbationResponsePrediction:
     
     def train_step(self, batch, debug=False) -> float:
         if debug:
-            start_time = time.time()
+            if self.device.type == "cuda":
+                torch.cuda.synchronize(self.device)
+
+            if self.distributed:
+                dist.barrier()  # Start the measured step together.
+
+            start_time = time.perf_counter()
 
         self.train_model.train()
         self.optimizer.zero_grad()
@@ -161,11 +170,22 @@ class scGPTTrainerForPerturbationResponsePrediction:
         self.scheduler.step()
 
         if debug:
-            elapsed_time = time.time() - start_time
-            et_per_sample = elapsed_time / encoded_batch["gene_tokens"].size(0)
+            if self.device.type == "cuda":
+                torch.cuda.synchronize(self.device)
 
-        if debug:
-            print(f"Step {self.global_step} | Loss: {loss.item():.4f} | LR: {self.scheduler.get_last_lr()[0]:.4f} | Scaler: {self.scaler.get_scale()} | Norm: {norm:.4f} | ET/Sample: {et_per_sample:.4f}s")
+            elapsed = torch.tensor(time.perf_counter() - start_time, dtype=torch.float64,device=self.device)
+
+            # The distributed step finishes when the slowest GPU finishes.
+            if self.distributed:
+                dist.all_reduce(elapsed, op=dist.ReduceOp.MAX)
+
+            step_seconds = elapsed.item()
+
+            local_batch_size = encoded_batch["gene_tokens"].size(0)
+            global_batch_size = local_batch_size * self.world_size
+
+        if debug and self.is_main:
+            print(f"Step {self.global_step} | Loss: {loss.item():.4f} | LR: {self.scheduler.get_last_lr()[0]:.4f} | Scaler: {self.scaler.get_scale()} | Norm: {norm:.4f} | ET/Sample: {step_seconds / global_batch_size:.4f}s")
         
         return loss.detach().item()
 
@@ -192,7 +212,7 @@ class scGPTTrainerForPerturbationResponsePrediction:
             valid = ~encoded_batch["padding_mask"]
             loss = self.loss_func(outputs[valid], encoded_batch["targets"][valid])
 
-        if debug:
+        if debug and self.is_main:
             print(f"Validation | Loss: {loss.item():.4f}")
 
         return loss.detach().item()
@@ -313,7 +333,10 @@ class scGPTTrainerForPerturbationResponsePrediction:
                     if val_loader is None:
                         self._log("[Warning] Validation loader is not provided. No checkpoint will be saved.")
                     else:
-                        val_loss, val_results, _, _, _, _ = self.evaluate(loader=val_loader, debug=debug)
+                        val_loss, val_results, _, _, _, _ = self.evaluate(loader=val_loader, 
+                                                                          debug=debug,
+                                                                          metric_category=metric_category,
+                                                                          metric_name=metric_name)
                         val_losses.append({"step": self.global_step, "val_loss": val_loss})
                         metrics_history.append({"step": self.global_step, **val_results}) 
 
@@ -350,9 +373,15 @@ class scGPTTrainerForPerturbationResponsePrediction:
             "metrics_history": metrics_history
         }
     
-    def evaluate(self, loader, debug=False):
+    def evaluate(self, loader, debug=False, metric_category=None, metric_name=None):
         if debug:
-            start_time = time.time()
+            if self.device.type == "cuda":
+                torch.cuda.synchronize(self.device)
+
+            if self.distributed:
+                dist.barrier()  # Start the measured step together.
+
+            start_time = time.perf_counter()
 
         # Synchronize buffers once before independent evaluation forwards.
         if self.distributed:
@@ -414,13 +443,26 @@ class scGPTTrainerForPerturbationResponsePrediction:
             adata = loader.dataset.adata
             ctrl_adata = adata[adata.obs["perturbation"] == "control"]
 
-            eval_results = compute_perturbation_metrics(
-                preds,
-                gts,
-                perturbations,
-                covariates,
-                ctrl_adata=ctrl_adata,
-            )
+            if metric_category is None and metric_name is None:
+                eval_results = compute_perturbation_metrics(
+                    preds,
+                    gts,
+                    perturbations,
+                    covariates,
+                    ctrl_adata=ctrl_adata,
+                )
+            elif metric_category is not None and metric_name is not None:
+                eval_results = compute_single_perturbation_metric(
+                    preds,
+                    gts,
+                    perturbations,
+                    covariates,
+                    ctrl_adata=ctrl_adata,
+                    metric_category=metric_category,
+                    metric_name=metric_name,
+                )
+            else:
+                raise ValueError("Both metric_category and metric_name should be either None or specified.")
 
             summary[0] = (eval_loss, eval_results)
         else:
@@ -434,10 +476,12 @@ class scGPTTrainerForPerturbationResponsePrediction:
                 group=self.cpu_group,
             )
         
-        if debug:
-            elapsed_time = time.time() - start_time
-            print(f"Step {self.global_step} | Evaluation Elapsed Time: {elapsed_time:.4f}s | ET/Sample: {elapsed_time / len(loader.dataset):.4f}s")
+        if debug and self.is_main:
+            elapsed_time = time.perf_counter() - start_time
+            n_samples = preds.shape[0]
 
+            print(f"Step {self.global_step} | Evaluation Elapsed Time: {elapsed_time:.4f}s | ET/Sample: {elapsed_time / n_samples:.4f}s")
+    
         eval_loss, eval_results = summary[0]
         return eval_loss, eval_results, preds, gts, perturbations, covariates
     

@@ -86,7 +86,9 @@ if __name__ == "__main__":
     ''' 
     Distributed training setup
     '''
-    distributed = int(os.environ.get("WORLD_SIZE", 1)) > 1
+    world_size = int(os.environ.get("WORLD_SIZE", 1))
+    distributed = world_size > 1
+    # import pdb; pdb.set_trace()
     if distributed:
         local_rank = int(os.environ["LOCAL_RANK"])
         torch.cuda.set_device(local_rank)
@@ -107,8 +109,8 @@ if __name__ == "__main__":
     Setup logging and output directories
     '''
     logger = None
+    args.save_dir = f"{args.save_root}/{args.input_name}/{args.model}_dist={distributed}"
     if not args.no_logging and is_main:
-        args.save_dir = f"{args.save_root}/{args.input_name}/{args.model}_dist={distributed}"
         os.makedirs(args.save_dir, exist_ok=True)
 
         logging.basicConfig(
