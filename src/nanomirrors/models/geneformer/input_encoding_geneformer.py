@@ -186,8 +186,7 @@ class GeneformerTokenizer:
         for idx, row in enumerate(aligned_exprs):
             non_zero_mask = row != 0
             if sum(non_zero_mask) <= 0:
-                print(f"[Warning] Skipping cell {idx} with no non-zero genes.")
-                continue
+                raise ValueError(f"Invalid cell {idx} with no non-zero genes. Filter out such cells before encoding.")
 
             non_zero_tokens = aligned_gene_tokens[non_zero_mask]
             desc_indices = np.argsort(-row[non_zero_mask])[:self.max_genes]
