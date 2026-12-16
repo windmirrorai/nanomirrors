@@ -174,10 +174,11 @@ class GeneformerTrainerForPerturbationResponsePrediction:
         if debug:
             if self.device.type == "cuda":
                 torch.cuda.synchronize(self.device)
-            elapsed = torch.tensor(time.perf_counter() - start_time, dtype=torch.float64, device=self.device)
+            elapsed = torch.tensor(time.perf_counter() - start_time, dtype=torch.float32, device=self.device)
             if self.distributed:
                 dist.all_reduce(elapsed, op=dist.ReduceOp.MAX)
-            self._log(f"Step {self.global_step} | Loss: {loss.item():.4f} | LR: {self.scheduler.get_last_lr()[0]:.4f} | Scaler: {self.scaler.get_scale()} | Norm: {norm:.4f} | Step time: {elapsed.item():.4f}s")
+            if self.is_main:
+                print(f"Step {self.global_step} | Loss: {loss.item():.4f} | LR: {self.scheduler.get_last_lr()[0]:.4f} | Scaler: {self.scaler.get_scale()} | Norm: {norm:.4f} | Step time: {elapsed.item():.4f}s")
 
         return loss.item()
 
@@ -203,9 +204,6 @@ class GeneformerTrainerForPerturbationResponsePrediction:
             )
             loss = self.loss_func(outputs, encoded_batch["targets"])
 
-        if debug and self.is_main:
-            print(f"\nValidation | Loss: {loss.item():.4f}")
-
         return loss.detach().item()
 
     @torch.inference_mode()
@@ -228,9 +226,6 @@ class GeneformerTrainerForPerturbationResponsePrediction:
                 edited_attention_mask = encoded_batch["edited_attention_mask"],
             )
             loss = self.loss_func(outputs, encoded_batch["targets"])
-        
-        if debug and self.is_main:
-            print(f"\nTest | Loss: {loss.item():.4f}\n")
         
         return loss.detach().item(), outputs, encoded_batch["targets"], encoded_batch["targets"].numel()
 

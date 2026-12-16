@@ -183,8 +183,14 @@ class scGPTTrainerForPerturbationResponsePrediction:
             local_batch_size = encoded_batch["gene_tokens"].size(0)
             global_batch_size = local_batch_size * self.world_size
 
-        if debug and self.is_main:
-            print(f"Step {self.global_step} | Loss: {loss.item():.4f} | LR: {self.scheduler.get_last_lr()[0]:.4f} | Scaler: {self.scaler.get_scale()} | Norm: {norm:.4f} | ET/Sample: {step_seconds / global_batch_size:.4f}s")
+        if debug:
+            if self.device.type == "cuda":
+                torch.cuda.synchronize(self.device)
+            elapsed = torch.tensor(time.perf_counter() - start_time, dtype=torch.float32, device=self.device)
+            if self.distributed:
+                dist.all_reduce(elapsed, op=dist.ReduceOp.MAX)
+            if self.is_main:
+                print(f"Step {self.global_step} | Loss: {loss.item():.4f} | LR: {self.scheduler.get_last_lr()[0]:.4f} | Scaler: {self.scaler.get_scale()} | Norm: {norm:.4f} | Step time: {elapsed.item():.4f}s")
         
         return loss.detach().item()
 
@@ -211,9 +217,6 @@ class scGPTTrainerForPerturbationResponsePrediction:
             valid = ~encoded_batch["padding_mask"]
             loss = self.loss_func(outputs[valid], encoded_batch["targets"][valid])
 
-        if debug and self.is_main:
-            print(f"Validation | Loss: {loss.item():.4f}")
-
         return loss.detach().item()
 
     @torch.inference_mode()
@@ -238,10 +241,7 @@ class scGPTTrainerForPerturbationResponsePrediction:
             )
             valid = ~encoded_batch["padding_mask"]
             loss = self.loss_func(outputs[valid], encoded_batch["targets"][valid])
-
-        # if debug:
-        #     print(f"Test Loss: {loss.item():.4f}")
-
+            
         return loss.detach().item(), outputs, encoded_batch["targets"], int(valid.sum().item())
 
     def train(self,
