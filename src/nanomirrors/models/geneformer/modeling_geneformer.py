@@ -34,11 +34,19 @@ class GeneformerModel(nn.Module):
                     pooling = "mean") -> torch.Tensor:
         outputs = self.forward(input_ids, attention_mask)
         h = outputs.hidden_states[embedding_layer] # default uses 2nd-to-last layer.
+        valid = attention_mask.bool().unsqueeze(-1) if attention_mask is not None else None
 
         if pooling == "mean":
-            h = h.mean(dim=1) # [B, H]
+            if valid is None:
+                h = h.mean(dim=1)
+            else:
+                h = h.masked_fill(~valid, 0).sum(dim=1) / (valid.sum(dim=1) + 1e-8)
         elif pooling == "max":
-            h = h.max(dim=1).values # [B, H]
+            if valid is None:
+                h = h.max(dim=1).values
+            else:
+                h = h.masked_fill(~valid, torch.finfo(h.dtype).min).max(dim=1).values
+                h = h.masked_fill(~(valid.any(dim=1)), 0)
         else:
             raise ValueError(f"Unsupported pooling type: {pooling}")
 
