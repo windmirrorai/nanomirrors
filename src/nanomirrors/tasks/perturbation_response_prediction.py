@@ -24,7 +24,7 @@ MODEL_CHOICES = ["scGPT_human",
                  "Geneformer-V1-10M"]
 DATASETS_CHOICES = ["adamson2016"]
 
-def get_train_val_test_data(adata: ad.AnnData, split_col: str = "split"):
+def get_train_val_test_data(adata: ad.AnnData, split_col: str = "split", is_main: bool = False):
     if split_col not in adata.obs:
         print(f"Split column '{split_col}' not found in adata.obs. Randomly assigning cells to splits.")
         num_cells = adata.n_obs
@@ -121,9 +121,11 @@ if __name__ == "__main__":
         )
         logger = logging.getLogger(__name__)
     if logger:
+        print("Logging initialized, directory: ", args.save_dir, "\n")
         logger.info(f"Arguments: {args}")
     else:
-        print(f"Arguments: {args}")
+        if is_main:
+            print(f"Arguments: {args}")
 
     '''
     Load the dataset and prepare train, validation, and test splits.
@@ -131,9 +133,9 @@ if __name__ == "__main__":
     if args.input is not None:
         data = sc.read(args.input)
     elif args.input_url is not None:
-        print(f"Downloading input data from {args.input_url}...")
         input_path = "downloaded_data/tmp.h5ad"
         if is_main:
+            print(f"Downloading input data from {args.input_url}...")
             os.makedirs("downloaded_data", exist_ok=True)
             if os.path.exists(input_path):
                 os.remove(input_path)
@@ -148,12 +150,13 @@ if __name__ == "__main__":
         data = load_dataset(args.input_name)
 
     validate_adata(data, type="perturbation")
-    print(f"dataset loaded with shape {data.shape}")
+    if is_main:
+        print(f"dataset loaded with shape {data.shape}")
 
     # NOTE: `split_col` in `adata.obs` will be used to determine the splits. 
     # `split_col` must contain at least the values `train`, `val`, `test`, and `control`.
     # If it does not exist, random splits will be assigned to the cells, with control cells labeled as `control`.
-    train_data, val_data, test_data = get_train_val_test_data(data, split_col=args.split_col)
+    train_data, val_data, test_data = get_train_val_test_data(data, split_col=args.split_col, is_main=is_main)
     
     num_train_perturbations = len([x for x in train_data.obs['perturbation'].unique().tolist() if x != 'control'])
     num_val_perturbations = len([x for x in val_data.obs['perturbation'].unique().tolist() if x != 'control'])
@@ -183,9 +186,10 @@ if __name__ == "__main__":
         save_dir=args.save_dir,
     )
 
-    print("Trainer Config: ", asdict(trainer.config))
-    print("Model Config: ", asdict((trainer.model.config)))
-    print("Device: ", device)
+    if is_main:
+        print("Trainer Config: ", asdict(trainer.config))
+        print("Model Config: ", asdict((trainer.model.config)))
+        print("Device: ", device)
     if distributed:
         print(f"Distributed training enabled. Rank: {rank}, World Size: {world_size}")
 
