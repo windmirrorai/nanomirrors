@@ -820,3 +820,77 @@ def compute_perturbation_metrics(
         "differential_expression": de_metrics,
         "perturbation_discrimination": discrimination_metrics,
     }
+
+# Only compute 1 single perturbation metric for the given predictions and ground truths
+# Used for training evaluation, for early stopping and saving the best model based on the metric.
+def compute_single_perturbation_metric(
+    preds: np.ndarray,
+    gts: np.ndarray,
+    perturbations: List[str],
+    covariates: Dict[str, List[Any]],
+    ctrl_adata: ad.AnnData,
+    debug: bool = False,
+    metric_category: str = "expression",
+    metric_name: str = "pearson_delta_all_genes",
+) -> Dict[str, Dict[str, float]]:
+    """
+    Compute a single perturbation metric for the given predictions and ground truths.
+    This metric is intended for training evaluation, early stopping, and selecting the best model.
+
+    Args:
+        preds (np.ndarray): Predicted perturbation responses.
+        gts (np.ndarray): Ground truth perturbation responses.
+        perturbations (List[str]): List of perturbation conditions.
+        covariates (Dict[str, List[Any]]): Covariates for the samples.
+        ctrl_adata (ad.AnnData): Control AnnData object.
+        fdr (float, optional): False discovery rate threshold. Defaults to 0.05.
+        neighborhood_k (int, optional): Neighborhood size for structure metrics. Defaults to 5.
+        top_deg (int, optional): Number of top differentially expressed genes to consider. Defaults to 100.
+        debug (bool, optional): Whether to enable debug mode. Defaults to False.
+
+    Returns:
+        Dict[str, Dict[str, float]]: The computed perturbation metric organized by category and name.
+    """
+    if metric_category != "expression" or metric_name != "pearson_delta_all_genes":
+        raise ValueError(f"Unsupported metric category '{metric_category}' or metric name '{metric_name}'.\
+         Only 'expression' with 'pearson_delta_all_genes' is supported.")
+
+    pred_groups, gt_groups = _group_results_by_condition(
+        preds,
+        gts,
+        perturbations,
+        covariates,
+    )
+
+    # Remove control groups 
+    pred_groups = {cond: group for cond, group in pred_groups.items() if "control" not in cond}
+    gt_groups = {cond: group for cond, group in gt_groups.items() if "control" not in cond}
+
+    if debug:
+        for cond, group in pred_groups.items():
+            print(f"[Eval] Condition: {cond}, shape of samples: {group.shape}\n")
+
+    print(f"[Eval] Number of conditions: {len(pred_groups)}")
+    metric_by_group = []
+    genes_name = ctrl_adata.var_names
+
+    for condition in tqdm(pred_groups, desc="Computing expression fidelity metrics by group"):
+        preds = pred_groups[condition]
+        gts = gt_groups[condition]
+        
+        ctrl_adata_by_condition = get_ctrl_adata_by_covariates_in_condition(ctrl_adata, condition, covariates)
+
+        ctrl_mean_by_condition = np.asarray(ctrl_adata_by_condition.X.mean(axis=0)).flatten()
+        preds_delta = preds.mean(axis=0) - ctrl_mean_by_condition
+        gts_delta = gts.mean(axis=0) - ctrl_mean_by_condition
+
+        pearson_delta_all_genes = pearsonr(preds_delta, gts_delta)[0]
+        metric_by_group.append(pearson_delta_all_genes)
+
+    metric = {
+        metric_category: {
+            metric_name: np.mean(metric_by_group)
+        }
+    }
+
+    return metric

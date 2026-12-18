@@ -10,6 +10,7 @@ from dataclasses import asdict
 
 import numpy as np
 import torch
+import torch.distributed as dist
 import anndata as ad
 import scanpy as sc
 
@@ -23,7 +24,7 @@ MODEL_CHOICES = ["scGPT_human",
                  "Geneformer-V1-10M"]
 DATASETS_CHOICES = ["adamson2016"]
 
-def get_train_val_test_data(adata: ad.AnnData, split_col: str = "split"):
+def get_train_val_test_data(adata: ad.AnnData, split_col: str = "split", is_main: bool = False):
     if split_col not in adata.obs:
         print(f"Split column '{split_col}' not found in adata.obs. Randomly assigning cells to splits.")
         num_cells = adata.n_obs
@@ -82,14 +83,36 @@ if __name__ == "__main__":
 
     seed_everything(args.seed)
 
+    ''' 
+    Distributed training setup
+    '''
+    world_size = int(os.environ.get("WORLD_SIZE", 1))
+    distributed = world_size > 1
+    # import pdb; pdb.set_trace()
+    if distributed:
+        local_rank = int(os.environ["LOCAL_RANK"])
+        torch.cuda.set_device(local_rank)
+        dist.init_process_group("nccl")
+        device = torch.device("cuda", local_rank)
+        rank = dist.get_rank()
+    else:
+        device = torch.device(
+            "cuda" if torch.cuda.is_available()
+            else "mps" if torch.backends.mps.is_available()
+            else "cpu"
+        )
+        rank = 0
+
+    is_main = rank == 0
+
     '''
     Setup logging and output directories
     '''
-    args.save_dir = f"{args.save_root}/{args.input_name}/{args.model}"
-    os.makedirs(args.save_dir, exist_ok=True)
-
     logger = None
-    if not args.no_logging:
+    args.save_dir = f"{args.save_root}/{args.input_name}/{args.model}_dist={distributed}"
+    if not args.no_logging and is_main:
+        os.makedirs(args.save_dir, exist_ok=True)
+
         logging.basicConfig(
             filename=f"{args.save_dir}/run.log",
             level=logging.INFO,
@@ -98,9 +121,11 @@ if __name__ == "__main__":
         )
         logger = logging.getLogger(__name__)
     if logger:
+        print("Logging initialized, directory: ", args.save_dir, "\n")
         logger.info(f"Arguments: {args}")
     else:
-        print(f"Arguments: {args}")
+        if is_main:
+            print(f"Arguments: {args}")
 
     '''
     Load the dataset and prepare train, validation, and test splits.
@@ -108,21 +133,30 @@ if __name__ == "__main__":
     if args.input is not None:
         data = sc.read(args.input)
     elif args.input_url is not None:
-        print(f"Downloading input data from {args.input_url}...")
-        os.makedirs("downloaded_data", exist_ok=True)
-        if os.path.exists("downloaded_data/tmp.h5ad"):
-            os.remove("downloaded_data/tmp.h5ad")
-        data = sc.read("downloaded_data/tmp.h5ad", backup_url=args.input_url)
+        input_path = "downloaded_data/tmp.h5ad"
+        if is_main:
+            print(f"Downloading input data from {args.input_url}...")
+            os.makedirs("downloaded_data", exist_ok=True)
+            if os.path.exists(input_path):
+                os.remove(input_path)
+            data = sc.read(input_path, backup_url=args.input_url)
+        
+        if distributed:
+            dist.barrier() # wait for the main process to finish downloading the data before other processes proceed
+        
+        if not is_main:
+            data = sc.read(input_path)
     else:
         data = load_dataset(args.input_name)
 
     validate_adata(data, type="perturbation")
-    print(f"dataset loaded with shape {data.shape}")
+    if is_main:
+        print(f"dataset loaded with shape {data.shape}")
 
     # NOTE: `split_col` in `adata.obs` will be used to determine the splits. 
     # `split_col` must contain at least the values `train`, `val`, `test`, and `control`.
     # If it does not exist, random splits will be assigned to the cells, with control cells labeled as `control`.
-    train_data, val_data, test_data = get_train_val_test_data(data, split_col=args.split_col)
+    train_data, val_data, test_data = get_train_val_test_data(data, split_col=args.split_col, is_main=is_main)
     
     num_train_perturbations = len([x for x in train_data.obs['perturbation'].unique().tolist() if x != 'control'])
     num_val_perturbations = len([x for x in val_data.obs['perturbation'].unique().tolist() if x != 'control'])
@@ -133,9 +167,6 @@ if __name__ == "__main__":
     '''
     Initialize the model, trainer config and trainer
     '''
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu") 
-    if torch.backends.mps.is_available():
-        device = torch.device("mps")
 
     # Override default trainer config, model config if supplied via args.
     model_config_params = {}
@@ -155,9 +186,12 @@ if __name__ == "__main__":
         save_dir=args.save_dir,
     )
 
-    print("Trainer Config: ", asdict(trainer.config))
-    print("Model Config: ", asdict((trainer.model.config)))
-    print("Device: ", device)
+    if is_main:
+        print("Trainer Config: ", asdict(trainer.config))
+        print("Model Config: ", asdict((trainer.model.config)))
+        print("Device: ", device)
+    if distributed:
+        print(f"Distributed training enabled. Rank: {rank}, World Size: {world_size}")
 
     if args.mode == "train":
         history = trainer.train(train_data=train_data, 
@@ -166,10 +200,12 @@ if __name__ == "__main__":
                                 debug=args.debug)
 
         # Save the training history.
-        if args.save_dir:
+        if args.save_dir and is_main:
             with open(f"{args.save_dir}/training_history.json", "w") as f:
                 json.dump(history, f, indent=4)
-
+    
+    if distributed:
+        dist.barrier()
     trainer.load_checkpoint(f"{args.save_dir}/best_model.pt")
 
     '''
@@ -178,14 +214,14 @@ if __name__ == "__main__":
     test_loss, test_eval_results, preds, gts, perturbations, covariates = trainer.test(data=test_data, debug=args.debug)
 
     # Save evaluation results.
-    np.savez(f"{args.save_dir}/eval_results.npz", 
-             preds=preds, 
-             gts=gts, 
-             perturbations=perturbations, 
-             covariates=covariates, 
-             **test_eval_results)
+    if args.save_dir and is_main:
+        np.savez(f"{args.save_dir}/eval_results.npz", 
+                preds=preds, 
+                gts=gts, 
+                perturbations=perturbations, 
+                covariates=covariates, 
+                **test_eval_results)
     
-    if args.save_dir:
         with open(f"{args.save_dir}/eval_metrics.json", "w") as f:
             json.dump({
                 "eval_results": test_eval_results,
@@ -194,4 +230,10 @@ if __name__ == "__main__":
                 "num_test_perturbations": num_test_perturbations,
                 }, f, indent=4)
     
-    print(f"Done. Saved results to {args.save_dir} .")
+    if is_main:
+        print(f"Done. Saved results to {args.save_dir} .")
+    else:
+        print(f"Process {rank} done.")
+    
+    if distributed:
+        dist.destroy_process_group()
