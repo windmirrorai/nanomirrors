@@ -62,7 +62,7 @@ class scGPTTrainerForPerturbationResponsePrediction:
         self.model.to(self.device)
 
         if self.distributed:
-            self.train_model = DDP(self.model, device_ids=[self.device.index], find_unused_parameters=True)
+            self.train_model = DDP(self.model, device_ids=[self.device.index], find_unused_parameters=False)
             self.cpu_group = dist.new_group(backend="gloo", timeout=timedelta(hours=2))
         else:
             self.train_model = self.model

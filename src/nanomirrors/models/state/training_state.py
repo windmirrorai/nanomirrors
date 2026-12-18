@@ -64,7 +64,7 @@ class StateTrainerForPerturbationResponsePrediction:
                 if self.device.type == "cuda" else None
             )
             # Optional conditioning parameters (e.g., batch_encoder) may be unused.
-            self.train_model = DDP(self.model, device_ids=device_ids, find_unused_parameters=True)
+            self.train_model = DDP(self.model, device_ids=device_ids, find_unused_parameters=False)
             self.cpu_group = dist.new_group(backend="gloo", timeout=timedelta(hours=2))
         else:
             self.train_model = self.model
