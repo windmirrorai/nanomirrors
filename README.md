@@ -56,8 +56,8 @@ Step-by-step tutorials to help you get started:
 
 | Tutorial | Example Code | Colab Notebook |
 |---|---|---|
-| Cell embeddings | [View](./example.py) | [Open in Colab](https://colab.research.google.com/drive/1t5_HpgOD0_60v5qSE9wgGPK-WzaYwkSK?usp=sharing) |
-| Perturbation response prediction | [View](./example_perturbation_response_prediction.py) | - |
+| Cell embeddings | [View](./example.py) · [Multiple GPUs](#cell-embeddings) | [Open in Colab](https://colab.research.google.com/drive/1t5_HpgOD0_60v5qSE9wgGPK-WzaYwkSK?usp=sharing) |
+| Perturbation response prediction | [View](./example_perturbation_response_prediction.py) · [Multiple GPUs](#perturbation-response-prediction) | - |
 <!-- | Preparing custom data | [View](tutorials/03_custom_data.ipynb) | [Open in Colab](https://colab.research.google.com/github/windmirrorai/nanomirrors/blob/main/tutorials/03_custom_data.ipynb) | -->
 
 ## Quick Start
@@ -153,14 +153,33 @@ python tasks/finetune_perturbation.py  \
 ```
 Supported PRP models: `State`, `scGPT_human`, `Geneformer-V2-104M`, and `Geneformer-V1-10M`.
 
-For multi-GPU scGPT/Geneformer/State training, launch the shared PRP task with
-`torchrun` (one process per GPU):
+## Multiple GPUs
+
+Launch either task with `torchrun` (one process per GPU). Set `--nproc_per_node` to the number of GPUs to use; `--batch_size` is the batch size per GPU.
+
+### Cell embeddings
+
+Run scGPT or Geneformer embedding inference across GPUs. Rank 0 saves the combined embeddings in the original cell order.
+
+```sh
+torchrun --standalone --nproc_per_node=8 \
+    -m nanomirrors.tasks.embedding \
+    --input data.h5ad \
+    --model scGPT_human \
+    --batch_size 32 \
+    --mode cell \
+    --output embeddings.npy
+```
+
+### Perturbation response prediction
+
+Train scGPT, Geneformer, or State on multiple GPUs:
 
 ```sh
 torchrun --standalone --nproc_per_node=8 \
     -m nanomirrors.tasks.perturbation_response_prediction \
     --input_name adamson2016 \
-    --model {Geneformer-V2-104M/scGPT_human/State} \
+    --model Geneformer-V2-104M \
     --batch_size 8 \
     --mode train
 ```
