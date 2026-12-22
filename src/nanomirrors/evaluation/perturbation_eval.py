@@ -742,7 +742,7 @@ def compute_perturbation_metrics(
     ctrl_adata: ad.AnnData,
     fdr=0.05,
     neighborhood_k=5,
-    top_deg=100,
+    top_deg=50,
     debug: bool = False,
 ):
     pred_groups, gt_groups = _group_results_by_condition(

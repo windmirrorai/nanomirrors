@@ -68,6 +68,8 @@ if __name__ == "__main__":
 
     parser.add_argument("--model", type=str, choices=list_models(), default="State", help="Type of model to train.")
     parser.add_argument("--batch_size", type=int, help="Batch size for training and evaluation.")
+    parser.add_argument("--val_every_steps", type=int, help="Number of steps between validation.")
+    parser.add_argument("--max_steps", type=int, help="Maximum number of training steps.")
 
     parser.add_argument("--cell_set_size", type=int, help="Cell set size for the model.")
     parser.add_argument("--use_multi_hot", action="store_true", help="Use multi-hot encoding for perturbations.")
@@ -172,9 +174,13 @@ if __name__ == "__main__":
     model_config_params = {}
     trainer_config_params = {}
     if args.cell_set_size is not None:
-        model_config_params = {"cell_set_size": args.cell_set_size}
+        model_config_params["cell_set_size"] = args.cell_set_size
     if args.batch_size is not None:
-        trainer_config_params = {"batch_size": args.batch_size}
+        trainer_config_params["batch_size"] = args.batch_size
+    if args.val_every_steps is not None:
+        trainer_config_params["val_every"] = args.val_every_steps
+    if args.max_steps is not None:
+        trainer_config_params["max_steps"] = args.max_steps
         
     trainer = AutoTrainerForPerturbationResponsePrediction.from_model(
         model_name=args.model,
@@ -202,7 +208,7 @@ if __name__ == "__main__":
         # Save the training history.
         if args.save_dir and is_main:
             with open(f"{args.save_dir}/training_history.json", "w") as f:
-                json.dump(history, f, indent=4)
+                json.dump(history, f, indent=4, default=float)
     
     if distributed:
         dist.barrier()

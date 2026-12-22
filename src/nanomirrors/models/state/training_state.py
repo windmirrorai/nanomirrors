@@ -31,7 +31,7 @@ class StateTrainerConfig:
     amp: bool = False # Use automatic mixed precision during training
 
     gradient_clip_norm: float = 10.0
-    early_stopping_patience: int = 40 # Number of validation steps with no improvement after which training will be stopped
+    early_stopping_patience: int = 10 # Number of validation steps with no improvement after which training will be stopped
 
     val_every: int = 100
     log_every: int = 20
