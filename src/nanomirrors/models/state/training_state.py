@@ -65,7 +65,7 @@ class StateTrainerForPerturbationResponsePrediction:
             )
             # Optional conditioning parameters (e.g., batch_encoder) may be unused.
             self.train_model = DDP(self.model, device_ids=device_ids, find_unused_parameters=False)
-            self.cpu_group = dist.new_group(backend="gloo", timeout=timedelta(hours=2))
+            self.cpu_group = dist.new_group(backend="gloo", timeout=timedelta(hours=6))
         else:
             self.train_model = self.model
             self.cpu_group = None
