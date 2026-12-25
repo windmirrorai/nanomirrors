@@ -197,6 +197,7 @@ class PairedSetPerturbationDataset(Dataset):
                  perturbation_separator: str = COMBO_SEP,
                  random_seed: int = 1):
         self.adata = adata
+        self.exprs = adata.X    # Resolve AnnData views once instead of slicing the full split per set.
         self.set_size = set_size
         self.include_ctrl_ctrl_pairs = include_ctrl_ctrl_pairs
         self.strategy = strategy
@@ -299,8 +300,8 @@ class PairedSetPerturbationDataset(Dataset):
             raise ValueError(f"Unknown strategy: {self.strategy}")
 
         return {
-            "exprs": _to_numpy(self.adata.X[cell_set_idx]),
-            "ctrl_exprs": _to_numpy(self.adata.X[ctrl_paired]),
+            "exprs": _to_numpy(self.exprs[cell_set_idx]),
+            "ctrl_exprs": _to_numpy(self.exprs[ctrl_paired]),
             "perturbations": covariate_values[self.perturbation_col],
             "covariates": covariate_values[self.covariates].to_dict(),
         }
