@@ -210,50 +210,45 @@ if __name__ == "__main__":
             with open(f"{args.save_dir}/training_history.json", "w") as f:
                 json.dump(history, f, indent=4, default=float)
         
-        ### Insert this block to return immediately after training if in train mode.
-        ### So that the training process exits immediately after completing training,
-        ### without proceeding to the evaluation phase.
+        if is_main:
+            print(f"Training completed. Best model saved to {args.save_dir}/best_model.pt")
+        else:
+            print(f"Process {rank} completed training.")
+    
+    elif args.mode == "test":
+        if is_main:
+            print("Running in test mode.")
+    
+        if distributed:
+            dist.barrier()
+        trainer.load_checkpoint(f"{args.save_dir}/best_model.pt")
+
+        '''
+        Evaluate the model on the test data
+        '''
+        test_loss, test_eval_results, preds, gts, perturbations, covariates = trainer.test(data=test_data, debug=args.debug)
+
+        # Save evaluation results.
+        if args.save_dir and is_main:
+            np.savez(f"{args.save_dir}/eval_results.npz", 
+                    preds=preds, 
+                    gts=gts, 
+                    perturbations=perturbations, 
+                    covariates=covariates, 
+                    **test_eval_results)
+        
+            with open(f"{args.save_dir}/eval_metrics.json", "w") as f:
+                json.dump({
+                    "eval_results": test_eval_results,
+                    "num_train_perturbations": num_train_perturbations,
+                    "num_val_perturbations": num_val_perturbations,
+                    "num_test_perturbations": num_test_perturbations,
+                    }, f, indent=4)
+        
         if is_main:
             print(f"Done. Saved results to {args.save_dir} .")
         else:
             print(f"Process {rank} done.")
-        
-        if distributed:
-            dist.destroy_process_group()
-        
-        return
-        ### Do test evaluation only on test mode on single GPU, to save money.     
-    
-    if distributed:
-        dist.barrier()
-    trainer.load_checkpoint(f"{args.save_dir}/best_model.pt")
-
-    '''
-    Evaluate the model on the test data
-    '''
-    test_loss, test_eval_results, preds, gts, perturbations, covariates = trainer.test(data=test_data, debug=args.debug)
-
-    # Save evaluation results.
-    if args.save_dir and is_main:
-        np.savez(f"{args.save_dir}/eval_results.npz", 
-                preds=preds, 
-                gts=gts, 
-                perturbations=perturbations, 
-                covariates=covariates, 
-                **test_eval_results)
-    
-        with open(f"{args.save_dir}/eval_metrics.json", "w") as f:
-            json.dump({
-                "eval_results": test_eval_results,
-                "num_train_perturbations": num_train_perturbations,
-                "num_val_perturbations": num_val_perturbations,
-                "num_test_perturbations": num_test_perturbations,
-                }, f, indent=4)
-    
-    if is_main:
-        print(f"Done. Saved results to {args.save_dir} .")
-    else:
-        print(f"Process {rank} done.")
     
     if distributed:
         dist.destroy_process_group()
