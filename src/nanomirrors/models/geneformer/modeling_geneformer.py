@@ -32,7 +32,16 @@ class GeneformerModel(nn.Module):
                     attention_mask=None,
                     embedding_layer=-2,
                     pooling = "mean") -> torch.Tensor:
-        outputs = self.forward(input_ids, attention_mask)
+        
+        # Cell embeddings only need encoder states; skip the unused MLM logits.
+        outputs = self.bert.bert(
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            output_hidden_states=True,
+            output_attentions=False,
+            return_dict=True,
+        )
+
         h = outputs.hidden_states[embedding_layer] # default uses 2nd-to-last layer.
         valid = attention_mask.bool().unsqueeze(-1) if attention_mask is not None else None
 
