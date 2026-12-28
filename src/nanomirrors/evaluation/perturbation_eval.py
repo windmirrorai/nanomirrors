@@ -1,5 +1,5 @@
 from typing import Tuple, List, Dict, Literal
-from typing import Any
+from typing import Any, Optional
 import numpy as np
 import scanpy as sc
 from scipy.stats import pearsonr, spearmanr
@@ -513,24 +513,29 @@ def compute_differential_expression_metrics_by_group(
 def condition_discrimination_score(
     preds_groups: Dict[str, np.ndarray],
     gt_groups: Dict[str, np.ndarray], 
-    distance_measure: Literal["pseudo_bulk", "energy_distance", "sinkhorn"] = "pseudo_bulk"
+    distance_measure: Literal["pseudo_bulk", "energy_distance", "sinkhorn"] = "pseudo_bulk",
+    genes_names: Optional[List[str]] = None,
 ) -> float:
     """
     Compute the condition discrimination score for each condition.
-    CDS = 1 - r_t / T-1, r_t = number of incorrect conditions closer to the predicted condition than the correct one
+    CDS = 1 - r_t / (T-1), r_t = number of incorrect conditions closer to the predicted condition than the correct one
 
     Args:
         preds_groups (Dict[str, np.ndarray]): A dictionary mapping condition to predicted expression values.
         gt_groups (Dict[str, np.ndarray]): A dictionary mapping condition to ground truth expression values.
+        genes_names (Optional[List[str]]): Gene symbols in expression-column order. If provided,
+            exclude each predicted condition's target genes from all comparisons for that condition.
 
     Returns:
-        Dict[str, float]: A dictionary mapping condition to the condition discrimination score.
+        float: Mean condition discrimination score.
     """
     cds = {}
     
     conditions = list(preds_groups.keys())
     n = len(conditions)
     dists = np.zeros((n, n))
+    if genes_names is not None:
+        genes_names = np.asarray(genes_names)
 
     if distance_measure == "pseudo_bulk":
         pred_pseudobulks = np.stack([
@@ -543,23 +548,33 @@ def condition_discrimination_score(
             for c in conditions
         ])
 
-        # [pred condition, GT condition]
-        dists = pairwise_distances(
-            pred_pseudobulks,
-            gt_pseudobulks,
-            metric="euclidean",
-        )
+    for i, pred_cond in enumerate(conditions):
+        keep = slice(None)
+        if genes_names is not None:
+            condition = dict(part.split(":", 1) for part in pred_cond.split(";"))
+            perturbed_genes = condition["perturbation"].split("+")
+            keep = ~np.isin(genes_names, perturbed_genes)
+            if not keep.any():
+                raise ValueError(f"No genes remain after excluding {perturbed_genes}")
 
-    elif distance_measure == "energy_distance":
-        for i, pred_cond in enumerate(conditions):
+        # Use the same gene columns for every GT candidate in this row.
+        if distance_measure == "pseudo_bulk":
+            dists[i, :] = pairwise_distances(
+                pred_pseudobulks[i:i+1, keep], # [1, n_genes_kept]
+                gt_pseudobulks[:, keep], # [n_conditions, n_genes_kept]
+                metric="euclidean",
+            )[0] #[1, n_conditions] -> [n_conditions]
+
+        elif distance_measure == "energy_distance":
+            pred = preds_groups[pred_cond][:, keep]
             for j, gt_cond in enumerate(conditions):
                 dists[i, j] = energy_distance(
-                    preds_groups[pred_cond],
-                    gt_groups[gt_cond],
+                    pred,
+                    gt_groups[gt_cond][:, keep],
                 )
 
-    elif distance_measure == "sinkhorn":
-        raise NotImplementedError("Sinkhorn distance measure is not implemented yet.")
+        else:
+            raise NotImplementedError(f"Distance measure {distance_measure!r} is not implemented yet.")
 
     for idx, condition in enumerate(preds_groups):
         pred_dist = dists[idx, :]
@@ -695,6 +710,7 @@ def compute_structure_metrics(
     gt_groups: Dict[str, np.ndarray],
     distance_measure="pseudo_bulk",
     k=5,
+    genes_names: Optional[List[str]] = None,
 ) -> Dict[str, float]:
     """
     Compute perturbation structure metrics for each condition.
@@ -702,8 +718,8 @@ def compute_structure_metrics(
     Args:
         pred_groups (Dict[str, np.ndarray]): A dictionary mapping condition to predicted expression values.
         gt_groups (Dict[str, np.ndarray]): A dictionary mapping condition to ground truth expression values.
-        ctrl_adata (ad.AnnData): Control AnnData object.
         k (int, optional): Number of nearest neighbors to consider for mAP@k. Defaults to 5.
+        genes_names (Optional[List[str]]): Gene symbols in expression-column order, used to exclude targets from CDS.
 
     Returns:
         Dict[str, float]: A dictionary mapping condition to the discrimination metric.
@@ -720,7 +736,7 @@ def compute_structure_metrics(
         if len(pred_groups) == 0 or len(gt_groups) == 0:
             raise ValueError("After filtering for groups with at least 2 samples, no valid groups remain.")
 
-    cds = condition_discrimination_score(pred_groups, gt_groups, distance_measure=distance_measure)
+    cds = condition_discrimination_score(pred_groups, gt_groups, distance_measure=distance_measure, genes_names=genes_names)
 
     global_dist_results = global_distance_spearman(pred_groups, gt_groups, distance_measure=distance_measure)
     global_dist_spearman, global_dist_spearman_pval, global_dist_pearson, global_dist_pearson_pval = global_dist_results
@@ -733,7 +749,7 @@ def compute_structure_metrics(
         "global_distance_spearman_pval": float(global_dist_spearman_pval),
         "global_distance_pearson": float(global_dist_pearson),
         "global_distance_pearson_pval": float(global_dist_pearson_pval),
-        "mAP@k": float(map_at_k),
+        "mAP@k": float(map_at_k),  #!TODO: let's normalize it with the minimum achievable mAP@k for better interpretability.
     }
 
 
@@ -816,6 +832,7 @@ def compute_perturbation_metrics(
         gt_groups,
         distance_measure="energy_distance",
         k=neighborhood_k,
+        genes_names=ctrl_adata.var["gene_symbol"].tolist(),
     )
 
     return {
