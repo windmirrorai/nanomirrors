@@ -548,7 +548,7 @@ def condition_discrimination_score(
             for c in conditions
         ])
 
-    for i, pred_cond in enumerate(conditions):
+    for i, pred_cond in tqdm(enumerate(conditions), total=n):
         keep = slice(None)
         if genes_names is not None:
             condition = dict(part.split(":", 1) for part in pred_cond.split(";"))

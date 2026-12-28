@@ -111,7 +111,7 @@ if __name__ == "__main__":
     Setup logging and output directories
     '''
     logger = None
-    args.save_dir = f"{args.save_root}/{args.input_name}/{args.model}_dist={distributed}"
+    args.save_dir = f"{args.save_root}/{args.input_name}/{args.model}"
     if not args.no_logging and is_main:
         os.makedirs(args.save_dir, exist_ok=True)
 
