@@ -224,7 +224,10 @@ def compute_expression_fidelity_metrics_by_group(
             print(f"[Eval] Number of significant DE genes: {len(de_genes_sig)}")
         de_genes_sig_mask = genes_name.isin(de_genes_sig)
         cond_top_deg = min(top_deg, len(de_genes_sig))
-        top_de_genes = de_result_significant.sort_values("pvals_adj").head(cond_top_deg)["gene"]
+        top_de_genes = (de_result_significant
+                        .assign(_abs_lfc=de_result_significant["logfoldchanges"].abs())
+                        .sort_values(["pvals_adj", "_abs_lfc"], ascending=[True, False]).
+                        head(cond_top_deg)["gene"])
         top_de_genes_mask = genes_name.isin(top_de_genes)
 
         if len(de_genes_sig) <= 1:
@@ -510,7 +513,7 @@ def compute_differential_expression_metrics_by_group(
 def condition_discrimination_score(
     preds_groups: Dict[str, np.ndarray],
     gt_groups: Dict[str, np.ndarray], 
-    distance_measure: Literal["peusdo_bulk", "energy_distance", "sinkhorn"] = "peusdo_bulk"
+    distance_measure: Literal["pseudo_bulk", "energy_distance", "sinkhorn"] = "pseudo_bulk"
 ) -> float:
     """
     Compute the condition discrimination score for each condition.
@@ -742,7 +745,7 @@ def compute_perturbation_metrics(
     ctrl_adata: ad.AnnData,
     fdr=0.05,
     neighborhood_k=5,
-    top_deg=50,
+    top_deg=20,
     debug: bool = False,
 ):
     pred_groups, gt_groups = _group_results_by_condition(

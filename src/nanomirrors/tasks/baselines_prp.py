@@ -53,6 +53,7 @@ if __name__ == "__main__":
     parser.add_argument("--input_url", type=str, required=False, help="URL to the input .h5ad file. Ignored if --input is provided.")
     parser.add_argument("--input_name", type=str, default="adamson2016", help="Name of the input dataset.", choices=list_datasets())
     parser.add_argument("--split_col", type=str, default="split", help="Column in adata.obs to use for train/val/test splits.")
+    
     parser.add_argument("--no_logging", action="store_true", help="Disable logging of the run.")
     parser.add_argument("--save_root", type=str, default="./prp_run", help="Directory to save logs and outputs.")
 
