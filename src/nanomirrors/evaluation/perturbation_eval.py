@@ -349,7 +349,7 @@ def overall_deg_overlap_at_N(
     DEG's identity and direction of change. Normalize by min(N, number of
     ground-truth DEGs), the maximum number of possible matches.
     
-    Assumes both dicts are sorted by |logFC| descending.
+    Predictions must be sorted by descending absolute effect size.
     """
     assert n > 0, "Parameter `n` must be a positive integer."
     
@@ -635,6 +635,7 @@ def compute_differential_expression_metrics_by_group(
 ):
     """
     Compute differential expression metrics for each condition, with ONLY the ground truth DEGs filtered by FDR threshold.
+    Overlap/NDCG rank genes by absolute mean log-expression shift; agreement metrics use logFC.
 
     Args:
         pred_groups (Dict[str, np.ndarray]): A dictionary mapping condition to predicted expression values.
@@ -675,20 +676,18 @@ def compute_differential_expression_metrics_by_group(
             if debug:
                 print(f"[Eval] Warning: No significant DE genes found in ground truth for condition '{condition}'. Skip DEG metrics.")
             continue
-        # Match Scanpy's logFC calculation for natural-log log1p-normalized expression.
         ctrl_by_condition = get_ctrl_adata_by_covariates_in_condition(ctrl_adata, condition, covariates)
         ctrl_mean = np.asarray(ctrl_by_condition.X.mean(axis=0)).ravel()
         pred_mean = preds.mean(axis=0)
-        preds_delta = np.log2(
-            (np.expm1(pred_mean) + 1e-9)
-            / (np.expm1(ctrl_mean) + 1e-9)
-        )
+        preds_delta = pred_mean - ctrl_mean
+        gts_delta = gts.mean(axis=0) - ctrl_mean
 
-        # Use the same gene identifiers as the DE tables produced by compute_DEG.
+        # Sort all predicted genes and only significant GT genes by mean shift.
         genes2preds_delta = dict(zip(gene_names, preds_delta))
         sorted_genes2preds_delta = dict(sorted(genes2preds_delta.items(), key=lambda item: abs(item[1]), reverse=True))
-        sorted_gt_de_result_sig = gt_de_result_sig.sort_values(by="logfoldchanges", key=lambda x: abs(x), ascending=False)
-        sorted_genes2gt_delta = dict(zip(sorted_gt_de_result_sig["gene"], sorted_gt_de_result_sig["logfoldchanges"]))
+        genes2gt_delta = dict(zip(gene_names, gts_delta))
+        genes2gt_delta = {gene: genes2gt_delta[gene] for gene in gt_de_result_sig["gene"]}
+        sorted_genes2gt_delta = dict(sorted(genes2gt_delta.items(), key=lambda item: abs(item[1]), reverse=True))
 
         # 1. Compute the DEG set overlap metrics.
         overall_deg_recall = overall_deg_overlap_at_N(
@@ -724,8 +723,14 @@ def compute_differential_expression_metrics_by_group(
             n=top_N
         )
 
-        # Score all significant GT genes, independently of the top-N rankings above.
-        logfc_results = logfc_metrics(sorted_genes2preds_delta, sorted_genes2gt_delta)
+        # Use Scanpy-compatible logFC agreement over all significant GT genes.
+        preds_logfc = np.log2(
+            (np.expm1(pred_mean) + 1e-9)
+            / (np.expm1(ctrl_mean) + 1e-9)
+        )
+        genes2preds_logfc = dict(zip(gene_names, preds_logfc))
+        genes2gt_logfc = dict(zip(gt_de_result_sig["gene"], gt_de_result_sig["logfoldchanges"]))
+        logfc_results = logfc_metrics(genes2preds_logfc, genes2gt_logfc)
         logfc_spearman_corr = logfc_results["logfc_spearman"]
         direction_agreement = logfc_results["direction_agreement"]
 
