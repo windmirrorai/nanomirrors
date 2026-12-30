@@ -337,6 +337,193 @@ def compute_DEG(
 
     return all_de_results, all_de_results_significant
 
+def overall_deg_overlap_at_N(
+    pred_genes: Dict[str, float],
+    gt_genes: Dict[str, float],
+    n: int = 20,
+) -> float:
+    """
+    Compute normalized signed DEG overlap@N.
+
+    Count genes among the top N predictions that match both a ground-truth
+    DEG's identity and direction of change. Normalize by min(N, number of
+    ground-truth DEGs), the maximum number of possible matches.
+    
+    Assumes both dicts are sorted by |logFC| descending.
+    """
+    assert n > 0, "Parameter `n` must be a positive integer."
+    
+    if not gt_genes:
+        return np.nan
+    
+    overlap_count = 0
+    for gene, logfc in list(pred_genes.items())[:n]:
+        if gene in gt_genes and np.sign(logfc) == np.sign(gt_genes[gene]):
+            overlap_count += 1
+
+    return float(overlap_count) / min(n, len(gt_genes))
+
+def upregulated_deg_overlap_at_N(
+    pred_genes: Dict[str, float],
+    gt_genes: Dict[str, float],
+    n: int = 20,
+) -> float:
+    """
+    Compute normalized upregulated DEG overlap@N.
+
+    Compare the top N positive predictions against all positive GT DEGs.
+    Normalize by min(N, number of positive GT DEGs).
+
+    Predictions must be sorted by descending absolute effect size.
+    Returns NaN when there are no positive GT DEGs.
+    """
+    assert n > 0, "Parameter `n` must be a positive integer."
+
+    gt_up = {gene for gene, logfc in gt_genes.items() if logfc > 0}
+    if not gt_up:
+        return np.nan
+
+    pred_up = [
+        gene for gene, logfc in pred_genes.items() if logfc > 0
+    ][:n]
+
+    overlap_count = sum(gene in gt_up for gene in pred_up)
+
+    return float(overlap_count) / min(n, len(gt_up))
+
+def downregulated_deg_overlap_at_N(
+    pred_genes: Dict[str, float],
+    gt_genes: Dict[str, float],
+    n: int = 20,
+) -> float:
+    """
+    Compute normalized downregulated DEG overlap@N.
+
+    Compare the top N negative predictions against all negative GT DEGs.
+    Normalize by min(N, number of negative GT DEGs).
+
+    Predictions must be sorted by descending absolute effect size.
+    Returns NaN when there are no negative GT DEGs.
+    """
+    assert n > 0, "Parameter `n` must be a positive integer."
+
+    gt_down = {gene for gene, logfc in gt_genes.items() if logfc < 0}
+    if not gt_down:
+        return np.nan
+
+    pred_down = [
+        gene for gene, logfc in pred_genes.items() if logfc < 0
+    ][:n]
+
+    overlap_count = sum(gene in gt_down for gene in pred_down)
+
+    return float(overlap_count) / min(n, len(gt_down))
+
+
+def overall_ndcg_at_N(
+    pred_genes: Dict[str, float],
+    gt_genes: Dict[str, float],
+    n: int = 20,
+) -> float:
+    """
+    Compute signed NDCG@N comparing top N predictions against top N ground-truth DEGs,
+    using linear rank relevance (m - i) and counting hits only when gene and sign match.
+
+    Assumes both `pred_genes` and `gt_genes` are sorted by descending |effect size|.
+    """
+    assert n > 0, "Parameter `n` must be a positive integer."
+
+    gt_top = dict(list(gt_genes.items())[:n])
+    if not gt_top:
+        return np.nan
+
+    m = min(n, len(gt_top))
+    relevance = {
+        gene: m - i
+        for i, gene in enumerate(gt_top)
+    }
+
+    idcg = sum(relevance[gene] / np.log2(i + 1 + 1) for i, gene in enumerate(gt_top))
+
+    pred_items = list(pred_genes.items())[:n]
+    dcg = 0.0
+    for i, (gene, logfc) in enumerate(pred_items):
+        if gene in gt_top and np.sign(logfc) == np.sign(gt_top[gene]):
+            dcg += relevance[gene] / np.log2(i + 2)
+
+    return float(dcg) / idcg
+
+def upregulated_ndcg_at_N(
+    pred_genes: Dict[str, float],
+    gt_genes: Dict[str, float],
+    n: int = 20,
+) -> float:
+    """
+    Compute NDCG@N comparing top upregulated N predictions against top N ground-truth upregulated DEGs,
+    using linear rank relevance (m - i) and counting hits only when gene and sign match.
+
+    Assumes both `pred_genes` and `gt_genes` are sorted by descending |effect size|.
+    """
+    assert n > 0, "Parameter `n` must be a positive integer."
+
+    gt_up = {gene: logfc for gene, logfc in gt_genes.items() if logfc > 0}
+    if not gt_up:
+        return np.nan
+
+    pred_up = {gene: logfc for gene, logfc in pred_genes.items() if logfc > 0}
+    if not pred_up:
+        return 0.0
+
+    gt_top = dict(list(gt_up.items())[:n])
+    m = min(n, len(gt_top))
+    relevance = {gene: m - i for i, gene in enumerate(gt_top)}
+
+    idcg = sum(relevance[gene] / np.log2(i + 2) for i, gene in enumerate(gt_top))
+
+    pred_items = list(pred_up.items())[:n]
+    dcg = 0.0
+    for i, (gene, logfc) in enumerate(pred_items):
+        if gene in gt_top and np.sign(logfc) == np.sign(gt_top[gene]):
+            dcg += relevance[gene] / np.log2(i + 2)
+
+    return float(dcg) / idcg
+
+def downregulated_ndcg_at_N(
+    pred_genes: Dict[str, float],
+    gt_genes: Dict[str, float],
+    n: int = 20,
+) -> float:
+    """
+    Compute NDCG@N comparing top downregulated N predictions against top N ground-truth downregulated DEGs,
+    using linear rank relevance (m - i) and counting hits only when gene and sign match.
+
+    Assumes both `pred_genes` and `gt_genes` are sorted by descending |effect size|.
+    """
+    assert n > 0, "Parameter `n` must be a positive integer."
+
+    gt_down = {gene: logfc for gene, logfc in gt_genes.items() if logfc < 0}
+    if not gt_down:
+        return np.nan
+
+    pred_down = {gene: logfc for gene, logfc in pred_genes.items() if logfc < 0}
+    if not pred_down:
+        return 0.0
+
+    gt_top = dict(list(gt_down.items())[:n])
+    m = min(n, len(gt_top))
+    relevance = {gene: m - i for i, gene in enumerate(gt_top)}
+
+    idcg = sum(relevance[gene] / np.log2(i + 2) for i, gene in enumerate(gt_top))
+
+    pred_items = list(pred_down.items())[:n]
+    dcg = 0.0
+    for i, (gene, logfc) in enumerate(pred_items):
+        if gene in gt_top and np.sign(logfc) == np.sign(gt_top[gene]):
+            dcg += relevance[gene] / np.log2(i + 2)
+
+    return float(dcg) / idcg
+
+
 def deg_set_overlap(pred_de_result_df: pd.DataFrame, gt_de_result_df: pd.DataFrame) -> float:
     """
     Compute the overlap between the predicted and ground truth sets of differentially expressed genes.
@@ -367,46 +554,39 @@ def deg_set_overlap(pred_de_result_df: pd.DataFrame, gt_de_result_df: pd.DataFra
     return overlap_fraction
 
 def logfc_metrics(
-    pred_de_result_df: pd.DataFrame,
-    gt_de_result_df: pd.DataFrame,
+    pred_genes: dict[str, float],
+    gt_genes: dict[str, float],
 ) -> dict[str, float]:
     """
-    Compute log fold-change metrics between predicted and ground truth DE results.
-    Only genes in the ground truth set are considered.
+    Compute effect-rank correlation and direction agreement over every GT gene.
+    Predictions must cover all significant GT genes in the evaluated gene panel;
+    prediction-side FDR filtering or top-N truncation must not be applied.
 
     Args:
-        pred_de_result_df (pd.DataFrame): Predicted DE results DataFrame.
-        gt_de_result_df (pd.DataFrame): Ground truth DE results DataFrame.
+        pred_genes (dict[str, float]): Unfiltered predicted signed effects by gene.
+        gt_genes (dict[str, float]): Significant ground-truth signed effects by gene.
 
     Returns:
         dict with:
-            - logfc_spearman: Spearman correlation of log fold changes.
-            - direction_agreement: Fraction of genes with the same direction of log fold change.
+            - logfc_spearman: Spearman rank correlation of the supplied effects.
+            - direction_agreement: Fraction of all GT genes with matching effect signs.
+        Both scores are NaN for empty GT; Spearman is undefined for fewer than
+        two genes or constant effects. Missing GT-gene predictions raise ValueError.
     """
-    genes2logfc_gt = dict(
-        zip(gt_de_result_df["gene"], gt_de_result_df["logfoldchanges"])
-    )
+    if not gt_genes:
+        return {"logfc_spearman": np.nan, "direction_agreement": np.nan}
+    missing_genes = gt_genes.keys() - pred_genes.keys()
+    if missing_genes:
+        raise ValueError(f"Missing predictions for significant GT genes: {sorted(missing_genes)}")
 
-    pred_logfc = []
-    gt_logfc = []
-
-    for _, row in pred_de_result_df.iterrows():
-        gene = row["gene"]
-
-        if gene in genes2logfc_gt:
-            pred_logfc.append(row["logfoldchanges"])
-            gt_logfc.append(genes2logfc_gt[gene])
-
-    assert len(pred_logfc) > 0, "There should be at least 1 DE gene in ground truth significant set."
-
-    pred_logfc = np.asarray(pred_logfc)
-    gt_logfc = np.asarray(gt_logfc)
+    pred_logfc = np.asarray([pred_genes[gene] for gene in gt_genes], dtype=float)
+    gt_logfc = np.asarray(list(gt_genes.values()), dtype=float)
 
     direction = float(
         np.mean(np.sign(pred_logfc) == np.sign(gt_logfc))
     )
 
-    if len(pred_logfc) < 2:
+    if len(pred_logfc) < 2 or np.ptp(pred_logfc) == 0 or np.ptp(gt_logfc) == 0:
         spearman = np.nan
     else:
         spearman = float(
@@ -444,8 +624,126 @@ def logfc_spearman(pred_de_result_df: pd.DataFrame, gt_de_result_df: pd.DataFram
         return 0.0
     return spearmanr(pred_logfc, gt_logfc)[0]
 
-
 def compute_differential_expression_metrics_by_group(
+    pred_groups: Dict[str, np.ndarray],
+    gt_groups: Dict[str, np.ndarray],
+    ctrl_adata: ad.AnnData,
+    covariates: Dict[str, List[Any]] = {},
+    fdr=0.05,
+    top_N: int = 20,
+    debug: bool = False,
+):
+    """
+    Compute differential expression metrics for each condition, with ONLY the ground truth DEGs filtered by FDR threshold.
+
+    Args:
+        pred_groups (Dict[str, np.ndarray]): A dictionary mapping condition to predicted expression values.
+        gt_groups (Dict[str, np.ndarray]): A dictionary mapping condition to ground truth expression values.
+        ctrl_adata (ad.AnnData): Control AnnData object.
+        covariates (Dict[str, List[Any]], optional): Dictionary mapping covariate names to lists of values for filtering control data. Defaults to {}.
+        fdr (float, optional): False discovery rate threshold for identifying significant DE genes. Defaults to 0.05.
+        top_N (int, optional): Number of top genes to consider for DEG overlap calculation. Defaults to 20.
+
+    Returns:
+        Dict[str, Dict[str, float]]: A dictionary mapping condition to the following differential expression metrics:
+            - `deg_overlap` 
+            - `logfc_spearman`
+            - `direction_agreement`
+    """
+    de_metrics_by_group = {}
+    gene_names = ctrl_adata.var_names
+
+    for condition in tqdm(pred_groups, desc="Computing differential expression metrics by group"):
+        preds = pred_groups[condition]
+        gts = gt_groups[condition]
+
+        if preds.shape[0] == 0:
+            if debug:
+                print("[Warning] No predictions. Skipping DEG metrics.")
+            continue
+
+        if preds.min() < 0:
+            if debug:
+                print(f"[Eval] Warning: Negative values found in predictions for condition '{condition}'. Minimum value: {preds.min()}. Clipping to zero.")
+            preds = np.clip(preds, a_min=0, a_max=None)
+
+        # 0. Get differential expression results for the ground truth.
+        gt_de_result, gt_de_result_sig= get_de_results_by_condition(ctrl_adata, condition, fdr=fdr)
+        gt_de_result_sig = gt_de_result_sig[gt_de_result_sig["gene"].isin(gene_names)]
+        
+        if gt_de_result_sig.empty:
+            if debug:
+                print(f"[Eval] Warning: No significant DE genes found in ground truth for condition '{condition}'. Skip DEG metrics.")
+            continue
+        # Match Scanpy's logFC calculation for natural-log log1p-normalized expression.
+        ctrl_by_condition = get_ctrl_adata_by_covariates_in_condition(ctrl_adata, condition, covariates)
+        ctrl_mean = np.asarray(ctrl_by_condition.X.mean(axis=0)).ravel()
+        pred_mean = preds.mean(axis=0)
+        preds_delta = np.log2(
+            (np.expm1(pred_mean) + 1e-9)
+            / (np.expm1(ctrl_mean) + 1e-9)
+        )
+
+        # Use the same gene identifiers as the DE tables produced by compute_DEG.
+        genes2preds_delta = dict(zip(gene_names, preds_delta))
+        sorted_genes2preds_delta = dict(sorted(genes2preds_delta.items(), key=lambda item: abs(item[1]), reverse=True))
+        sorted_gt_de_result_sig = gt_de_result_sig.sort_values(by="logfoldchanges", key=lambda x: abs(x), ascending=False)
+        sorted_genes2gt_delta = dict(zip(sorted_gt_de_result_sig["gene"], sorted_gt_de_result_sig["logfoldchanges"]))
+
+        # 1. Compute the DEG set overlap metrics.
+        overall_deg_recall = overall_deg_overlap_at_N(
+            sorted_genes2preds_delta,
+            sorted_genes2gt_delta,
+            n=top_N
+        )
+        upregulated_deg_recall = upregulated_deg_overlap_at_N(
+            sorted_genes2preds_delta,
+            sorted_genes2gt_delta,
+            n=top_N
+        )
+        downregulated_deg_recall = downregulated_deg_overlap_at_N(
+            sorted_genes2preds_delta,
+            sorted_genes2gt_delta,
+            n=top_N
+        )
+
+        # 2. Compute NDCG@top_N metrics.
+        overall_NDCG = overall_ndcg_at_N(
+            sorted_genes2preds_delta,
+            sorted_genes2gt_delta,
+            n=top_N
+        )
+        upregulated_NDCG = upregulated_ndcg_at_N(
+            sorted_genes2preds_delta,
+            sorted_genes2gt_delta,
+            n=top_N
+        )
+        downregulated_NDCG = downregulated_ndcg_at_N(
+            sorted_genes2preds_delta,
+            sorted_genes2gt_delta,
+            n=top_N
+        )
+
+        # Score all significant GT genes, independently of the top-N rankings above.
+        logfc_results = logfc_metrics(sorted_genes2preds_delta, sorted_genes2gt_delta)
+        logfc_spearman_corr = logfc_results["logfc_spearman"]
+        direction_agreement = logfc_results["direction_agreement"]
+
+        de_metrics_by_group[condition] = {
+            "overall_deg_recall@top_N": float(overall_deg_recall),
+            "upregulated_deg_recall@top_N": float(upregulated_deg_recall),
+            "downregulated_deg_recall@top_N": float(downregulated_deg_recall),
+            "overall_NDCG@top_N": float(overall_NDCG),
+            "upregulated_NDCG@top_N": float(upregulated_NDCG),
+            "downregulated_NDCG@top_N": float(downregulated_NDCG),
+            "logfc_spearman": float(logfc_spearman_corr),
+            "direction_agreement": float(direction_agreement),
+        }
+
+    return de_metrics_by_group
+
+### ---- DEPRECATED ---- ###
+def compute_differential_expression_metrics_by_group_fdr_gated(
     pred_groups: Dict[str, np.ndarray],
     gt_groups: Dict[str, np.ndarray],
     ctrl_adata: ad.AnnData,
@@ -454,7 +752,9 @@ def compute_differential_expression_metrics_by_group(
     debug: bool = False
 ):
     """
-    Compute differential expression metrics for each condition.
+    Compute differential expression metrics for each condition, with both ground truth and predicted DE results filtered by FDR threshold.
+    Note: this FDR-gating strategy for pred DE results is introduced in Arc Institute's State paper; 
+    but this can be wrongly rewarding for mode-collapsing predictions like train-mean.
 
     Args:
         pred_groups (Dict[str, np.ndarray]): A dictionary mapping condition to predicted expression values.
@@ -482,6 +782,7 @@ def compute_differential_expression_metrics_by_group(
 
         # 0. Compute differential expression results for the ground truth and predicted data.
         gt_de_result, gt_de_result_sig= get_de_results_by_condition(ctrl_adata, condition, fdr=fdr)
+        gt_de_result_sig = gt_de_result_sig[gt_de_result_sig["gene"].isin(ctrl_adata.var_names)]
         
         if gt_de_result_sig.empty:
             if debug:
@@ -497,8 +798,11 @@ def compute_differential_expression_metrics_by_group(
         # 1. Compute the overlap of differentially expressed genes.
         deg_overlap = deg_set_overlap(pred_de_result_sig, gt_de_result_sig)
 
-        # 2, 3. Compute the log fold change Spearman correlation, direction agreement.
-        logfc_results = logfc_metrics(pred_de_result, gt_de_result_sig)
+        # Use all predicted effects for logFC metrics, even when overlap is FDR-gated.
+        logfc_results = logfc_metrics(
+            dict(zip(pred_de_result["gene"], pred_de_result["logfoldchanges"])),
+            dict(zip(gt_de_result_sig["gene"], gt_de_result_sig["logfoldchanges"])),
+        )
         logfc_spearman_corr = logfc_results["logfc_spearman"]
         direction_agreement = logfc_results["direction_agreement"]
 
@@ -509,6 +813,7 @@ def compute_differential_expression_metrics_by_group(
         }
 
     return de_metrics_by_group
+### ---- DEPRECATED ---- ###
 
 def condition_discrimination_score(
     preds_groups: Dict[str, np.ndarray],
@@ -518,7 +823,8 @@ def condition_discrimination_score(
 ) -> float:
     """
     Compute the condition discrimination score for each condition.
-    CDS = 1 - r_t / (T-1), r_t = number of incorrect conditions closer to the predicted condition than the correct one
+    CDS = 1 - (n_closer + 0.5 * n_tied) / (T - 1), counting only incorrect conditions.
+    Ties use exact distance equality.
 
     Args:
         preds_groups (Dict[str, np.ndarray]): A dictionary mapping condition to predicted expression values.
@@ -576,12 +882,14 @@ def condition_discrimination_score(
         else:
             raise NotImplementedError(f"Distance measure {distance_measure!r} is not implemented yet.")
 
-    for idx, condition in enumerate(preds_groups):
-        pred_dist = dists[idx, :]
+    for idx, condition in enumerate(conditions):
+        correct_dist = dists[idx, idx]
+        other_dists = dists[idx, np.arange(n) != idx]
 
-        incorrect_closer_count = np.sum(pred_dist < pred_dist[idx])
+        n_closer = np.sum(other_dists < correct_dist)
+        n_tied = np.sum(other_dists == correct_dist)
 
-        cds[condition] = 1 - incorrect_closer_count / (n - 1)
+        cds[condition] = 1 - (n_closer + 0.5 * n_tied) / (n - 1)
 
     return float(np.mean(list(cds.values())))
 
