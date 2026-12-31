@@ -37,6 +37,7 @@ class StateInputEncoderForPerturbation:
         basal_exprs:    [B, S, input_dim]
         perts:          [B, pert_dim] # since each set shares the same perturbation across all cells.
         targets:        [B, S, input_dim]
+        gene_targets:   [B, S, G], included when gene_target_key is set.
     """
 
     def __init__(
@@ -49,6 +50,7 @@ class StateInputEncoderForPerturbation:
         pert_key: str = "perturbations",
         other_covariates_key: str = "other_covariates",
         perturbations_separator: str = "+",
+        gene_target_key: str | None = None,
     ):
         if all_perturbation_vocab is None and perturbation_features is None:
             raise ValueError("Either all_perturbation_vocab or perturbation_features must be provided.")
@@ -73,6 +75,7 @@ class StateInputEncoderForPerturbation:
         self.pert_key = pert_key
         self.other_covariates_key = other_covariates_key
         self.perturbations_separator = perturbations_separator
+        self.gene_target_key = gene_target_key
 
     def encode(self, batch: dict) -> dict:
         basal_exprs = batch[self.input_key]
@@ -104,5 +107,7 @@ class StateInputEncoderForPerturbation:
             "perts": perts,
             "targets": batch[self.target_key],
         }
+        if self.gene_target_key is not None:
+            inputs["gene_targets"] = batch[self.gene_target_key]
 
         return inputs

@@ -172,6 +172,7 @@ class PairedSetPerturbationDataset(Dataset):
             must include ``PERTURBATION_COL``; defaults to ``[PERTURBATION_COL,]``.
         perturbation_separator: Separator for splitting perturbation names in ``perturbation_col``; defaults to ``COMBO_SEP``.
         random_seed: Random seed for reproducibility; defaults to 1.
+        embedding_key: Optional adata.obsm key for control and target cell embeddings.
 
     Returns:
         dict with:
@@ -195,9 +196,15 @@ class PairedSetPerturbationDataset(Dataset):
                  is_control_col: str = IS_CTRL_COL,
                  set_covariates: list[str] | None = None,
                  perturbation_separator: str = COMBO_SEP,
-                 random_seed: int = 1):
+                 random_seed: int = 1,
+                 embedding_key: str | None = None):
         self.adata = adata
         self.exprs = adata.X    # Resolve AnnData views once instead of slicing the full split per set.
+        self.embeddings = None
+        if embedding_key is not None:
+            if embedding_key not in adata.obsm:
+                raise ValueError(f"Embedding key {embedding_key!r} not found in adata.obsm.")
+            self.embeddings = _to_numpy(adata.obsm[embedding_key])
         self.set_size = set_size
         self.include_ctrl_ctrl_pairs = include_ctrl_ctrl_pairs
         self.strategy = strategy
@@ -299,9 +306,13 @@ class PairedSetPerturbationDataset(Dataset):
         else:
             raise ValueError(f"Unknown strategy: {self.strategy}")
 
-        return {
+        result = {
             "exprs": _to_numpy(self.exprs[cell_set_idx]),
             "ctrl_exprs": _to_numpy(self.exprs[ctrl_paired]),
             "perturbations": covariate_values[self.perturbation_col],
             "covariates": covariate_values[self.covariates].to_dict(),
         }
+        if self.embeddings is not None:
+            result["embeddings"] = self.embeddings[cell_set_idx]
+            result["ctrl_embeddings"] = self.embeddings[ctrl_paired]
+        return result

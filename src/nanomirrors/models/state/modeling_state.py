@@ -145,13 +145,15 @@ class StateLatentToGeneDecoder(nn.Module):
         super().__init__()
         self.config = config
         layers = []
+        in_dim = config.input_dim
         for i in range(n_layers - 1):
-            layers.append(nn.Linear(config.hidden_dim, config.hidden_dim))
+            layers.append(nn.Linear(in_dim, config.hidden_dim))
             layers.append(nn.LayerNorm(config.hidden_dim, eps=config.latent_decoder_layernorm_eps))
             layers.append(nn.GELU())
             layers.append(nn.Dropout(config.latent_decoder_dropout))
+            in_dim = config.hidden_dim
 
-        layers.append(nn.Linear(config.hidden_dim, config.hidden_dim))
+        layers.append(nn.Linear(in_dim, config.output_dim))
         layers.append(nn.ReLU())
 
         self.decoder = nn.Sequential(*layers)
@@ -160,8 +162,7 @@ class StateLatentToGeneDecoder(nn.Module):
         return self.decoder(x)
 
 
-## If output_space = `gene`, output = self.project_out(z + input) 
-## If output_space = `embedding`, output = self.project_out(z + input); gene_expr = self.gene_decoder(output)   # E -> G
+## Gene mode returns expression; embedding mode returns (embeddings, decoded expression).
 class StateForPerturbationResponsePrediction(nn.Module):
 
     def __init__(self, config: StateConfig):
@@ -182,7 +183,7 @@ class StateForPerturbationResponsePrediction(nn.Module):
     def forward(self, 
                 basal_exprs: torch.Tensor, 
                 perts: torch.Tensor, 
-                batch: torch.Tensor = None) -> torch.Tensor:
+                batch: torch.Tensor = None) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         B, S, D = basal_exprs.shape
         h_cell = self.basal_encoder(basal_exprs) # [B, S, hidden_dim]
         h_pert = self.pert_encoder(perts) # [B, hidden_dim]
@@ -194,12 +195,12 @@ class StateForPerturbationResponsePrediction(nn.Module):
             h = h + h_batch[:, None, :]
 
         z = self.transformer_backbone(h) # [B, S, D]
-        output = self.relu(self.project_out((z + h_cell)))
+        output = self.project_out(z + h_cell)
 
         if self.config.output_space == "embedding":
             gene_expr = self.gene_decoder(output)
             return output, gene_expr
-        return output
+        return self.relu(output)
 
     def get_num_params(self) -> int:
         n_params = sum(p.numel() for p in self.parameters())
@@ -207,8 +208,7 @@ class StateForPerturbationResponsePrediction(nn.Module):
 
     @classmethod
     def from_pretrained(cls, n_genes: int, model_name: str="State", **kwargs):
-        # NOTE: Currently only supports state models from scratch from a given configuration;
-        # Pretrained weights from SE(state embedding) are not yet supported.
+        # ST is trained from scratch; optional SE embeddings are precomputed in adata.obsm.
 
         config = StateConfig(input_dim=n_genes,
                             output_dim=n_genes,
@@ -221,11 +221,17 @@ class StateForPerturbationResponsePrediction(nn.Module):
             config.cell_set_size = kwargs["cell_set_size"]
         if "pert_dim" in kwargs:
             config.pert_dim = kwargs["pert_dim"]
+        if kwargs.get("embedding_key") is not None:
+            if kwargs.get("input_dim") is None or kwargs["input_dim"] <= 0:
+                raise ValueError("input_dim must be the embedding width when embedding_key is set.")
+            config.embedding_key = kwargs["embedding_key"]
+            config.input_dim = kwargs["input_dim"] # override input dimension when using embedding key.
+            config.output_space = "embedding"
+        if "gene_loss_weight" in kwargs:
+            config.gene_loss_weight = kwargs["gene_loss_weight"]
 
         base = cls(config)
 
         print(f"Initialized State model with {base.get_num_params()/1e6:.2f}M params. No pretrained weights are loaded.")
         
         return base
-
-    

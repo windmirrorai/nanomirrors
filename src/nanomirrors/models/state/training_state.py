@@ -18,6 +18,7 @@ from huggingface_hub import hf_hub_download
 from geomloss import SamplesLoss
 
 from nanomirrors.data.perturbation_dataset import PairedSetPerturbationDataset
+from nanomirrors.models.state.configuration_state import StateConfig
 from nanomirrors.models.state.input_encoding_state import StateInputEncoderForPerturbation
 
 from nanomirrors.evaluation.perturbation_eval import compute_perturbation_metrics, compute_single_perturbation_metric
@@ -87,6 +88,9 @@ class StateTrainerForPerturbationResponsePrediction:
         self.train_input_encoder = StateInputEncoderForPerturbation(
             perturbation_features=self.perturbation_features,
             use_multi_hot=self.model.config.use_multi_hot,
+            input_key="ctrl_embeddings" if self.model.config.embedding_key is not None else "ctrl_exprs",
+            target_key="embeddings" if self.model.config.embedding_key is not None else "exprs",
+            gene_target_key="exprs" if self.model.config.embedding_key is not None else None,
         )
 
         self.eval_input_encoder = self.train_input_encoder
@@ -127,10 +131,16 @@ class StateTrainerForPerturbationResponsePrediction:
         else:
             print(message)
 
-    def loss_func(self, outputs, targets):
-        loss = self.loss_fn(outputs, targets).mean(axis=0)
-
-        return loss
+    def loss_func(self, outputs, targets, gene_targets=None):
+        if self.model.config.output_space == "embedding":
+            embedding_outputs, gene_outputs = outputs
+            return (
+                self.loss_fn(embedding_outputs, targets).mean(axis=0)
+                + self.model.config.gene_loss_weight * self.loss_fn(gene_outputs, gene_targets).mean(axis=0)
+            )
+        else:
+            loss = self.loss_fn(outputs, targets).mean(axis=0)
+            return loss
 
     def train_step(self, batch, debug = False):
         if debug:
@@ -158,7 +168,7 @@ class StateTrainerForPerturbationResponsePrediction:
                 perts=encoded_batch["perts"],
                 batch=encoded_batch.get("batch", None)
             )
-            loss = self.loss_func(outputs, encoded_batch["targets"])
+            loss = self.loss_func(outputs, encoded_batch["targets"], encoded_batch.get("gene_targets"))
 
         self.scaler.scale(loss).backward()
         self.scaler.unscale_(self.optimizer)
@@ -210,7 +220,7 @@ class StateTrainerForPerturbationResponsePrediction:
                 perts=encoded_batch["perts"],
                 batch=encoded_batch.get("batch", None)
             )
-            loss = self.loss_func(outputs, encoded_batch["targets"])
+            loss = self.loss_func(outputs, encoded_batch["targets"], encoded_batch.get("gene_targets"))
 
         if debug and self.is_main:
             print(f"\nValidation | Loss: {loss.item():.4f}\n")
@@ -235,12 +245,16 @@ class StateTrainerForPerturbationResponsePrediction:
                 perts=encoded_batch["perts"],
                 batch=encoded_batch.get("batch", None)
             )
-            loss = self.loss_func(outputs, encoded_batch["targets"])
+            loss = self.loss_func(outputs, encoded_batch["targets"], encoded_batch.get("gene_targets"))
         
         if debug and self.is_main:
             print(f"\nTest | Loss: {loss.item():.4f}\n")
         
-        return loss.detach().item(), outputs, encoded_batch["targets"], outputs.size(0)
+        targets = encoded_batch["targets"]
+        if self.model.config.output_space == "embedding":
+            outputs = outputs[1] # decoded gene expression from embedding space.
+            targets = encoded_batch["gene_targets"] # gt gene expressions.
+        return loss.detach().item(), outputs, targets, outputs.size(0)
 
     def train(self, 
               train_data: ad.AnnData,
@@ -256,6 +270,7 @@ class StateTrainerForPerturbationResponsePrediction:
         # Initialize datasets and dataloaders
         train_dataset = PairedSetPerturbationDataset(train_data, 
                                                       set_size=self.cell_set_size,
+                                                      embedding_key=self.model.config.embedding_key,
                                                       include_ctrl_ctrl_pairs=True,
                                                       set_covariates=train_data.uns['covariates'])
         if len(train_dataset) == 0:
@@ -267,6 +282,7 @@ class StateTrainerForPerturbationResponsePrediction:
         if val_data is not None:
             val_dataset = PairedSetPerturbationDataset(val_data, 
                                                         set_size=self.cell_set_size,
+                                                        embedding_key=self.model.config.embedding_key,
                                                         include_ctrl_ctrl_pairs=True,
                                                         set_covariates=val_data.uns['covariates'])
             val_loader = DataLoader(val_dataset, batch_size=self.config.batch_size,
@@ -465,6 +481,7 @@ class StateTrainerForPerturbationResponsePrediction:
         
         dataset = PairedSetPerturbationDataset(data,
                                                 set_size=self.cell_set_size,
+                                                embedding_key=self.model.config.embedding_key,
                                                 include_ctrl_ctrl_pairs=False, # Do not include control-control pairs in the test dataset
                                                 set_covariates=cell_covariates)
         loader = DataLoader(dataset, batch_size=self.config.batch_size,
@@ -487,7 +504,7 @@ class StateTrainerForPerturbationResponsePrediction:
 
     def load_checkpoint(self, path: str):
         checkpoint = torch.load(path, map_location=self.device, weights_only=False)
-        if checkpoint["model_config"] != asdict(self.model.config):
+        if asdict(StateConfig(**checkpoint["model_config"])) != asdict(self.model.config):
             self._log(
                 "[Warning] Checkpoint model configuration does not match this model. "
                 "This may lead to unexpected behavior if the model configuration differs from the checkpoint."

@@ -72,6 +72,8 @@ if __name__ == "__main__":
     parser.add_argument("--max_steps", type=int, help="Maximum number of training steps.")
 
     parser.add_argument("--cell_set_size", type=int, help="Cell set size for the model.")
+    parser.add_argument("--embedding_key", type=str, help="STATE only: adata.obsm key for precomputed cell embeddings, e.g. X_state.")
+    parser.add_argument("--gene_loss_weight", type=float, help="STATE embedding mode: gene-space loss weight (default: 0.1).")
     parser.add_argument("--use_multi_hot", action="store_true", help="Use multi-hot encoding for perturbations.")
 
     parser.add_argument("--mode", type=str, choices=["train", "test"], default="train", help="Mode to run the script in.")
@@ -82,6 +84,11 @@ if __name__ == "__main__":
     parser.add_argument("--debug", action="store_true", help="Enable debug mode.")
         
     args = parser.parse_args()
+    if args.embedding_key is not None and args.model != "State":
+        parser.error("--embedding_key is only supported for --model State.")
+    if args.gene_loss_weight is not None:
+        if args.embedding_key is None or not np.isfinite(args.gene_loss_weight) or args.gene_loss_weight < 0:
+            parser.error("--gene_loss_weight requires --embedding_key and must be finite and nonnegative.")
 
     seed_everything(args.seed)
 
@@ -112,6 +119,8 @@ if __name__ == "__main__":
     '''
     logger = None
     args.save_dir = f"{args.save_root}/{args.input_name}/{args.model}"
+    if args.embedding_key is not None:
+        args.save_dir += "_SE"
     if not args.no_logging and is_main:
         os.makedirs(args.save_dir, exist_ok=True)
 
@@ -175,6 +184,13 @@ if __name__ == "__main__":
     trainer_config_params = {}
     if args.cell_set_size is not None:
         model_config_params["cell_set_size"] = args.cell_set_size
+    if args.embedding_key is not None:
+        if args.embedding_key not in train_data.obsm:
+            raise ValueError(f"Embedding key {args.embedding_key!r} not found in adata.obsm.")
+        model_config_params["embedding_key"] = args.embedding_key
+        model_config_params["input_dim"] = train_data.obsm[args.embedding_key].shape[1]
+    if args.gene_loss_weight is not None:
+        model_config_params["gene_loss_weight"] = args.gene_loss_weight
     if args.batch_size is not None:
         trainer_config_params["batch_size"] = args.batch_size
     if args.val_every_steps is not None:
